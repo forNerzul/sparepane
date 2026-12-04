@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Starts the tablet as an extra Mac display over USB.
+#
+#   ./run.sh            build what is missing, connect, start host (in Ghostty) and tablet app
+#   ./run.sh --rebuild  also rebuild and reinstall the Android app
+#
+# The Mac host runs in its own Ghostty window because macOS grants Screen Recording and
+# Accessibility to the app that launches it (see README). Close that window or press
+# Ctrl-C in it to stop: the virtual display disappears and the USB tunnel is removed.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PORT=7070
+PACKAGE=dev.tablet.display
+TERMINAL_APP="${TD_TERMINAL_APP:-Ghostty}"
+ADB="${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}"
+HOST_BIN="$HERE/mac/.build/release/TabletHost"
+LOG="${TMPDIR:-/tmp}/tablet-display-host.log"
+
+say() { printf '[run] %s\n' "$*"; }
+die() { printf '[run] error: %s\n' "$*" >&2; exit 1; }
+
+# 1. Tablet connected over USB with debugging allowed.
+[ -x "$ADB" ] || die "adb not found (install Android platform-tools)"
+state="$("$ADB" get-state 2>/dev/null || true)"
+[ "$state" = "device" ] || die "no tablet over USB (adb state: '${state:-none}'). Connect it and allow USB debugging."
+
+# 2. Refuse to start a second host: the port is the host's identity.
+if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
+    die "something already listens on 127.0.0.1:$PORT (another host running?). Stop it first."
+fi
+
+# 3. Build the Mac host (incremental; quick when nothing changed).
+say "building Mac host"
+(cd "$HERE/mac" && swift build -c release 2>&1 | tail -1)
+[ -x "$HOST_BIN" ] || die "host build failed"
+
+# 4. Install the tablet app when missing or asked to.
+if [ "${1:-}" = "--rebuild" ] || [ -z "$("$ADB" shell pm path "$PACKAGE" 2>/dev/null)" ]; then
+    say "building and installing tablet app"
+    "$HERE/android/build.sh" install
+fi
+
+# 5. Session token (S3): fresh per run, never printed. Handed to the host through a
+#    private launcher script that deletes itself, and to the app as an intent extra.
+TOKEN="$(openssl rand -hex 16)"
+LAUNCHER="$(mktemp "${TMPDIR:-/tmp}/tablet-display-launch.XXXXXX")"
+chmod 600 "$LAUNCHER"
+cat > "$LAUNCHER" <<EOF
+#!/bin/sh
+rm -f "$LAUNCHER"
+export TD_TOKEN='$TOKEN'
+cleanup() { "$ADB" reverse --remove tcp:$PORT >/dev/null 2>&1; }
+trap cleanup EXIT INT TERM
+echo "Tablet Display host. Ctrl-C or close this window to stop."
+"$HOST_BIN" 2>&1 | tee "$LOG"
+EOF
+chmod 700 "$LAUNCHER"
+
+# 6. USB tunnel: the app's 127.0.0.1:$PORT on the tablet reaches the host's loopback port.
+"$ADB" reverse tcp:$PORT tcp:$PORT >/dev/null
+
+# 7. Start the host in its own terminal window and wait until it listens.
+say "starting host in $TERMINAL_APP (log: $LOG)"
+open -na "$TERMINAL_APP" --args -e "$LAUNCHER"
+for _ in $(seq 1 40); do
+    lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 && break
+    sleep 0.25
+done
+lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 \
+    || die "host did not start; see $LOG and the $TERMINAL_APP window (permissions?)"
+
+# 8. Wake the tablet and start the app with the token. The app streams only while visible,
+#    so the screen must be on and unlocked before it starts.
+"$ADB" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+"$ADB" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+sleep 0.5
+"$ADB" shell am start -n "$PACKAGE/.MainActivity" --es token "$TOKEN" >/dev/null
+say "streaming. Arrange the display in System Settings -> Displays if needed."
