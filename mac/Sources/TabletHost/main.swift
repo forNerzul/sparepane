@@ -35,7 +35,7 @@ let encoder: Encoder
 do { encoder = try Encoder(width: width, height: height, stats: stats) } catch { fail("error: encoder: \(error)") }
 
 encoder.onConfig = { server.publish(config: $0) }
-encoder.onFrame = { isKey, pts, data in server.publish(frame: data, isKey: isKey, pts: pts) }
+encoder.onFrame = { isKey, isRepeat, pts, data in server.publish(frame: data, isKey: isKey, isRepeat: isRepeat, pts: pts) }
 server.onKeyframeRequest = { encoder.requestKeyframe() }
 // T3: touch -> mouse injection (S4). Only fed by the loopback server; ignored if Accessibility is missing.
 let injector = InputInjector(displayID: display.displayID, streamWidth: width, streamHeight: height)
@@ -45,6 +45,9 @@ server.onDisconnect = { injector.releaseAll() }
 do { try server.start() } catch { fail("error: \(error.localizedDescription)") }
 print("[host] listening on 127.0.0.1:\(port)")
 stats.start { server.hasClient }
+// T9/S10: the pointer is drawn by the tablet, from position/image packets.
+let cursorTracker = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server, stats: stats)
+cursorTracker.start()
 
 /// Exits after the injector exists: release any held mouse button first (never leave it stuck down).
 func failReleasingInput(_ msg: String) -> Never {
@@ -57,7 +60,7 @@ capture.onFailure = { failReleasingInput(String(format: permissionHelp, "\($0)")
 
 func shutdownAndExit(_ code: Int32) -> Never {
     injector.releaseAllSync()
-    capture.stop(); encoder.stop()
+    cursorTracker.stop(); capture.stop(); encoder.stop()
     _ = display   // keep alive until here; process exit removes the virtual display
     exit(code)
 }

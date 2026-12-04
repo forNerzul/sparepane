@@ -20,6 +20,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     private static final long MOVE_INTERVAL_MS = 8;
 
     private SurfaceView surfaceView;
+    private CursorOverlay cursor;
     private TextView status;
     private VideoDecoder decoder;
     private StreamClient client;
@@ -32,6 +33,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         root.setBackgroundColor(Color.BLACK);
         surfaceView = new SurfaceView(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1));
+        cursor = new CursorOverlay(this);   // S10: local pointer above the video, below the status text
+        root.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(Color.BLACK); // hides the last decoded frame while not streaming
@@ -116,6 +119,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
     private void setStreaming(boolean streaming) {
         status.setVisibility(streaming ? View.GONE : View.VISIBLE);
+        if (!streaming) cursor.hide();
         if (streaming) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -123,7 +127,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     // StreamClient.Listener (called from the network thread)
     @Override
     public void onDisconnected() {
+        cursor.hide();
         runOnUiThread(() -> setStreaming(false));
+    }
+
+    @Override
+    public void onCursorImage(int width, int height, int hotX, int hotY, byte[] rgba) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888);
+        b.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rgba));   // RGBA premultiplied = ARGB_8888 memory layout
+        cursor.setImage(b, hotX, hotY);
+    }
+
+    @Override
+    public void onCursorPosition(boolean visible, int x, int y, long recvNs) {
+        cursor.setPosition(visible, x, y, client.getStreamWidth(), client.getStreamHeight(), recvNs);
     }
 
     @Override

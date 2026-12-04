@@ -16,11 +16,19 @@ public class StreamClient {
         void onDisconnected();
         /** The host closed the connection right after our hello, without answering: token (or version) rejected. */
         void onTokenRejected(boolean rejected);
+        /** S10: cursor image, RGBA premultiplied, hotspot in pixels. Network thread. */
+        void onCursorImage(int width, int height, int hotX, int hotY, byte[] rgba);
+        /** S10: pointer hotspot in stream pixels; recvNs = System.nanoTime() when read. Network thread. */
+        void onCursorPosition(boolean visible, int x, int y, long recvNs);
     }
 
     private static final String TAG = "TabletDisplay";
     private static final int PORT = 7070;
+    private static final int VERSION = 3;
     private static final int TYPE_CONFIG = 1;
+    private static final int TYPE_CURSOR_POSITION = 3;
+    private static final int TYPE_CURSOR_IMAGE = 4;
+    private static final int MAX_CURSOR_EDGE = 256;
     private static final int TYPE_TOUCH = 10;
     private static final int TYPE_REQUEST_KEYFRAME = 11;
     private static final int REJECTS_BEFORE_HINT = 2;
@@ -130,13 +138,13 @@ public class StreamClient {
             s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
             Log.i(TAG, "connected to host");
             OutputStream out = s.getOutputStream();
-            DataInputStream in = new DataInputStream(s.getInputStream());
+            DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream(), 65536));
 
             byte[] tok = token;
             if (tok == null) throw new IOException("no token");
             byte[] hello = new byte[11 + tok.length];
             hello[0] = 'T'; hello[1] = 'D'; hello[2] = 'S'; hello[3] = 'P';
-            hello[4] = 0; hello[5] = 2;
+            hello[4] = 0; hello[5] = VERSION;
             hello[6] = (byte) (panelW >> 8); hello[7] = (byte) panelW;
             hello[8] = (byte) (panelH >> 8); hello[9] = (byte) panelH;
             hello[10] = (byte) tok.length;
@@ -157,7 +165,7 @@ public class StreamClient {
                 throw new IOException("bad host hello magic");
             }
             int version = ((host[4] & 0xff) << 8) | (host[5] & 0xff);
-            if (version != 2) throw new IOException("unsupported version " + version);
+            if (version != VERSION) throw new IOException("unsupported version " + version);
             streamW = ((host[6] & 0xff) << 8) | (host[7] & 0xff);
             streamH = ((host[8] & 0xff) << 8) | (host[9] & 0xff);
             Log.i(TAG, "host hello: stream " + streamW + "x" + streamH + ", panel " + panelW + "x" + panelH);
@@ -180,22 +188,44 @@ public class StreamClient {
 
             try {
                 requestKeyframe();
-                byte[] header = new byte[14];
+                byte[] header = new byte[13];
+                byte[] cur = new byte[12];
                 while (running) {
+                    int type = in.readUnsignedByte();
+                    if (type == TYPE_CURSOR_POSITION) {            // u8 flags, u16 x, u16 y
+                        in.readFully(cur, 0, 5);
+                        long recv = System.nanoTime();
+                        listener.onCursorPosition((cur[0] & 1) != 0, ((cur[1] & 0xff) << 8) | (cur[2] & 0xff),
+                                ((cur[3] & 0xff) << 8) | (cur[4] & 0xff), recv);
+                        continue;
+                    }
+                    if (type == TYPE_CURSOR_IMAGE) {               // u16 w, h, hotX, hotY, u32 length, RGBA
+                        in.readFully(cur, 0, 12);
+                        int cw = ((cur[0] & 0xff) << 8) | (cur[1] & 0xff), ch = ((cur[2] & 0xff) << 8) | (cur[3] & 0xff);
+                        int hx = ((cur[4] & 0xff) << 8) | (cur[5] & 0xff), hy = ((cur[6] & 0xff) << 8) | (cur[7] & 0xff);
+                        int clen = ((cur[8] & 0xff) << 24) | ((cur[9] & 0xff) << 16) | ((cur[10] & 0xff) << 8) | (cur[11] & 0xff);
+                        if (cw < 1 || ch < 1 || cw > MAX_CURSOR_EDGE || ch > MAX_CURSOR_EDGE || clen != cw * ch * 4)
+                            throw new IOException("bad cursor image " + cw + "x" + ch + " len " + clen);
+                        byte[] rgba = new byte[clen];
+                        in.readFully(rgba);
+                        listener.onCursorImage(cw, ch, Math.min(hx, cw - 1), Math.min(hy, ch - 1), rgba);
+                        continue;
+                    }
+                    if (type != TYPE_CONFIG && type != 2) throw new IOException("unknown packet type " + type);
                     in.readFully(header);
-                    int type = header[0] & 0xff;
-                    boolean key = (header[1] & 1) != 0;
+                    boolean key = (header[0] & 1) != 0;
+                    boolean repeat = (header[0] & 2) != 0;
                     long pts = 0;
-                    for (int i = 0; i < 8; i++) pts = (pts << 8) | (header[2 + i] & 0xff);
-                    int len = ((header[10] & 0xff) << 24) | ((header[11] & 0xff) << 16)
-                            | ((header[12] & 0xff) << 8) | (header[13] & 0xff);
+                    for (int i = 0; i < 8; i++) pts = (pts << 8) | (header[1 + i] & 0xff);
+                    int len = ((header[9] & 0xff) << 24) | ((header[10] & 0xff) << 16)
+                            | ((header[11] & 0xff) << 8) | (header[12] & 0xff);
                     if (len < 0 || len > MAX_PAYLOAD) throw new IOException("bad payload length " + len);
                     byte[] payload = new byte[len];
                     in.readFully(payload);
                     VideoDecoder d = decoder;
                     if (d == null) continue;
                     if (type == TYPE_CONFIG) d.onConfig(payload);
-                    else d.onFrame(payload, pts, key);
+                    else d.onFrame(payload, pts, key, repeat);
                 }
             } finally {
                 writer.interrupt();

@@ -1,15 +1,40 @@
 import Foundation
 
-/// Wire protocol (S5). All integers big-endian.
+/// Wire protocol (S5, S10: version 3). All integers big-endian.
 enum Proto {
     static let magic: [UInt8] = Array("TDSP".utf8)
-    static let version: UInt16 = 2
+    static let version: UInt16 = 3
 
     static let typeConfig: UInt8 = 1
     static let typeFrame: UInt8 = 2
     static let typeTouch: UInt8 = 10
     static let typeRequestKeyframe: UInt8 = 11
     static let flagKeyframe: UInt8 = 1
+    static let flagRepeat: UInt8 = 2
+    static let typeCursorPosition: UInt8 = 3
+    static let typeCursorImage: UInt8 = 4
+    /// Largest cursor bitmap edge accepted/sent, in pixels.
+    static let maxCursorEdge = 256
+
+    static func videoFlags(key: Bool, isRepeat: Bool) -> UInt8 {
+        (key ? flagKeyframe : 0) | (isRepeat ? flagRepeat : 0)
+    }
+
+    /// Host -> client (S10): u8 type 3, u8 flags (bit0 visible), u16 x, u16 y (stream pixels, cursor hotspot).
+    static func cursorPositionPacket(_ p: CursorPosition) -> Data {
+        var d = Data(capacity: 6)
+        d.append(typeCursorPosition); d.append(p.visible ? 1 : 0); d.append(u16: p.x); d.append(u16: p.y)
+        return d
+    }
+
+    /// Host -> client (S10): u8 type 4, u16 width, u16 height, u16 hotX, u16 hotY, u32 length, RGBA8 premultiplied pixels.
+    static func cursorImagePacket(_ c: CursorImage) -> Data {
+        var d = Data(capacity: 13 + c.rgba.count)
+        d.append(typeCursorImage)
+        d.append(u16: UInt16(c.width)); d.append(u16: UInt16(c.height)); d.append(u16: UInt16(c.hotX)); d.append(u16: UInt16(c.hotY))
+        d.append(u32: UInt32(c.rgba.count)); d.append(contentsOf: c.rgba)
+        return d
+    }
 
     static func hello(width: UInt16, height: UInt16) -> Data {
         var d = Data(magic)

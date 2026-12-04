@@ -37,14 +37,15 @@ Ghostty window the script opened (or close the window).
 | Step | Where | What |
 |---|---|---|
 | Virtual display | Mac | `CGVirtualDisplay` (private CoreGraphics API) creates the extra monitor |
-| Capture | Mac | ScreenCaptureKit, that display only, 60 fps max |
+| Capture | Mac | ScreenCaptureKit, that display only, 60 fps max, **without** the mouse pointer |
 | Encode | Mac | VideoToolbox hardware H.264, real time, no B-frames, keyframe on request |
 | Transport | USB | TCP on `127.0.0.1:7070`, tunneled with `adb reverse`; never on the network |
 | Decode | Tablet | `MediaCodec` hardware H.264 straight to a `SurfaceView`, newest frame only |
+| Pointer | Mac → Tablet | The Mac sends the pointer position (polled at 240 Hz, sent only when it changes) and the real cursor image (arrow, hand, I-beam, resize… whenever it changes); the tablet draws it in an overlay above the video, so pointer movement does not wait for capture, encode and decode. The cursor shape comes from the Mac and is hidden when the pointer is not on the Tablet Display |
 | Touch | Tablet → Mac | Touch packets become mouse events through Accessibility |
 
 **Security:** the host listens on loopback only, and every run generates a random session token
-that the host and the app must share. Without it a client gets no video and cannot click.
+that the host and the app must share. Without it a client gets no video, no pointer data and cannot click. Protocol version 3: the host and the app must both be from this version (`./run.sh --rebuild`).
 
 **Logs:** the host prints stats every 2 s (also in `$TMPDIR/tablet-display-host.log`);
 the tablet logs to `adb logcat -s TabletDisplay`.
@@ -59,5 +60,5 @@ the tablet logs to `adb logcat -s TabletDisplay`.
 ## Known limits
 
 - `CGVirtualDisplay` is a private API: a macOS update may break it.
-- The tablet's hardware decoder adds most of the latency (~45–50 ms measured with a test clip).
+- The tablet's hardware decoder adds most of the video latency (~45–50 ms measured with a test clip); the pointer does not pay it because it is drawn locally (but it is still drawn one display refresh after its packet arrives).
 - Diagnostics only: `TD_PORT`, `TD_NO_CAPTURE=1`, `TD_SYNTHETIC=1` (test pattern) on the host.

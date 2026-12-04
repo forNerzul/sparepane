@@ -20,6 +20,9 @@ final class Server {
         var sentConfig: Data?
         var gotKeyframe = false
         var inFlight = 0          // packets queued/being written
+        var pendingImage: Data?   // newest cursor image not yet written (S10); guarded by Server.lock
+        var pendingPos: Data?     // newest cursor position not yet written: older ones are overwritten, never queued
+        var flushQueued = false   // a cursor flush job is on sendQueue
         var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
         init(fd: Int32) { self.fd = fd }
     }
@@ -27,6 +30,8 @@ final class Server {
     private let lock = NSLock()
     private var current: Conn?
     private var latestConfig: Data?
+    private var latestImage: Data?   // newest cursor image / position packets, replayed to a client right after auth
+    private var latestPos: Data?
     private let sendQueue = DispatchQueue(label: "td.send", qos: .userInteractive)
     private var listenFD: Int32 = -1
 
@@ -131,13 +136,17 @@ final class Server {
         current = conn
         conn.refs += 1   // for the queued hello below
         if let old { shutdownLocked(old) }
-        lock.unlock()
-        if old != nil { onDisconnect?() }
-        print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
+        // The hello is queued while `current` is swapped, so nothing a publisher queues for this client (frames,
+        // cursor packets: they all see `current == conn` only after this section) can precede it on the wire.
         sendQueue.async { [self] in
             if !writeAll(conn.fd, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
             release(conn)
         }
+        conn.pendingImage = latestImage; conn.pendingPos = latestPos   // S10: current cursor, right after the hello
+        scheduleFlushLocked(conn)
+        lock.unlock()
+        if old != nil { onDisconnect?() }
+        print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
         onKeyframeRequest?()
 
         var type = [UInt8](repeating: 0, count: 1)
@@ -174,12 +183,51 @@ final class Server {
         if wasCurrent { print("[server] client disconnected"); onDisconnect?() }
     }
 
+    /// Must hold lock. Queues one cursor flush job for `conn` unless one is already waiting.
+    private func scheduleFlushLocked(_ conn: Conn) {
+        guard !conn.flushQueued, conn.pendingImage != nil || conn.pendingPos != nil else { return }
+        conn.flushQueued = true
+        conn.refs += 1   // held by the queued flush
+        sendQueue.async { [self] in
+            lock.lock()
+            let img = conn.pendingImage, pos = conn.pendingPos
+            conn.pendingImage = nil; conn.pendingPos = nil; conn.flushQueued = false
+            lock.unlock()
+            // Image before position (S10); a position that was overwritten while this job waited is never sent.
+            var ok = true
+            if let img { ok = writeAll(conn.fd, img) }
+            if ok, let pos { ok = writeAll(conn.fd, pos) }
+            if !ok { drop(conn) }
+            release(conn)
+        }
+    }
+
+    /// S10: newest pointer position. Outside the frame-drop rule: only the newest pending position is kept per client.
+    func publish(cursor: CursorPosition) {
+        let packet = Proto.cursorPositionPacket(cursor)
+        lock.lock(); defer { lock.unlock() }
+        latestPos = packet
+        guard let conn = current else { return }
+        conn.pendingPos = packet
+        scheduleFlushLocked(conn)
+    }
+
+    /// S10: cursor image (sent when it changes); written before the next position.
+    func publish(cursor: CursorImage) {
+        let packet = Proto.cursorImagePacket(cursor)
+        lock.lock(); defer { lock.unlock() }
+        latestImage = packet
+        guard let conn = current else { return }
+        conn.pendingImage = packet
+        scheduleFlushLocked(conn)
+    }
+
     func publish(config: Data) {
         lock.lock(); latestConfig = config; lock.unlock()
     }
 
     /// Queues a frame for sending. Non-key frames are dropped if a packet is still pending (S2).
-    func publish(frame: Data, isKey: Bool, pts: UInt64) {
+    func publish(frame: Data, isKey: Bool, isRepeat: Bool = false, pts: UInt64) {
         lock.lock()
         guard let conn = current else { lock.unlock(); return }
         if !conn.gotKeyframe && !isKey { lock.unlock(); stats.droppedFrame(); return }
@@ -193,7 +241,7 @@ final class Server {
         conn.inFlight += 1
         conn.refs += 1   // held by the queued send below
         lock.unlock()
-        let packet = Proto.packet(type: Proto.typeFrame, flags: isKey ? Proto.flagKeyframe : 0, ptsMicros: pts, payload: frame)
+        let packet = Proto.packet(type: Proto.typeFrame, flags: Proto.videoFlags(key: isKey, isRepeat: isRepeat), ptsMicros: pts, payload: frame)
         let enqueued = DispatchTime.now()
         sendQueue.async { [self] in
             var ok = true

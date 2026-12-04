@@ -13,7 +13,7 @@ def alive():
     except OSError: return False
 def conn():
     s=socket.create_connection(("127.0.0.1",PORT),timeout=3); return s
-def hello(tok=TOK, ver=2): return b"TDSP"+struct.pack(">HHHB",ver,1280,800,len(tok))+tok
+def hello(tok=TOK, ver=3): return b"TDSP"+struct.pack(">HHHB",ver,1280,800,len(tok))+tok
 def recvn(s,n,timeout=3):
     s.settimeout(timeout); b=b""
     while len(b)<n:
@@ -23,19 +23,36 @@ def recvn(s,n,timeout=3):
     return b
 def good():
     s=conn(); s.sendall(hello()); h=recvn(s,10)
-    ok = len(h)==10 and h[:4]==b"TDSP" and struct.unpack(">HHH",h[4:10])==(2,1280,800)
+    ok = len(h)==10 and h[:4]==b"TDSP" and struct.unpack(">HHH",h[4:10])==(3,1280,800)
     s.sendall(b"\x0b")
     return s, ok
+order=[]   # packet types in arrival order of the last read_packets call
 def read_packets(s, dur):
-    end=time.time()+dur; n={1:0,2:0}; key=0
+    end=time.time()+dur; n={1:0,2:0,3:0,4:0}; key=0; order.clear()
     while time.time()<end:
-        hd=recvn(s,14,timeout=max(0.05,end-time.time()+1))
-        if len(hd)<14: return n,key,"eof"
-        t,f,pts,ln=struct.unpack(">BBQI",hd); 
-        if t not in (1,2) or ln>8<<20: return n,key,"bad"
-        p=recvn(s,ln)
-        if len(p)<ln: return n,key,"eof"
-        n[t]+=1; key+= (t==2 and f&1)
+        tb=recvn(s,1,timeout=max(0.05,end-time.time()+1))
+        if len(tb)<1: return n,key,"eof"
+        t=tb[0]; order.append(t)
+        if t in (1,2):
+            hd=recvn(s,13)
+            if len(hd)<13: return n,key,"eof"
+            f,pts,ln=struct.unpack(">BQI",hd)
+            if ln>8<<20: return n,key,"bad"
+            p=recvn(s,ln)
+            if len(p)<ln: return n,key,"eof"
+            key+= (t==2 and f&1)
+        elif t==3:
+            p=recvn(s,5)
+            if len(p)<5 or p[0]>1: return n,key,"bad"
+        elif t==4:
+            hd=recvn(s,12)
+            if len(hd)<12: return n,key,"eof"
+            w,h,hx,hy,ln=struct.unpack(">HHHHI",hd)
+            if not (0<w<=256 and 0<h<=256 and hx<w and hy<h and ln==w*h*4): return n,key,"bad"
+            p=recvn(s,ln)
+            if len(p)<ln: return n,key,"eof"
+        else: return n,key,"bad"
+        n[t]+=1
     return n,key,"ok"
 def expect_eof(s, timeout=3):
     s.settimeout(timeout)
@@ -55,8 +72,10 @@ def rst_close(s):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii",1,0)); s.close()
 
 # Phase A
-c,ok=good(); chk("A: auth host hello v2 1280x800", ok)
+c,ok=good(); chk("A: auth host hello v3 1280x800", ok)
 n,key,st=read_packets(c,1.5); chk("A: frames flow (config first, keyframe)", n[1]>=1 and n[2]>=30 and key>=1 and st=="ok", (n,key,st))
+chk("A: cursor image then position right after the hello, before any video", order[:2]==[4,3], order[:6])
+chk("A: cursor packets well formed (image + position seen)", n[3]>=1 and n[4]>=1, n)
 cur=c
 # Phase B: 50 replacements, 20 bad peers interleaved, some RST closes
 bad_kinds=["silent","badtok","garbage","rst","halfhello","badver","longtok0","dripbad"]
@@ -96,6 +115,22 @@ for kind,b in bads:
     r=no_hello(b,4.5); res.append((kind,r)); b.close()
 chk("B: 20 bad peers never got a host hello (closed)", len(bads)==20 and all(r is True for _,r in res), res)
 n,key,st=read_packets(cur,1.0); chk("B: current client undisturbed by bad peers", n[2]>=20 and st=="ok", (n,key,st))
+# Phase E: nothing at all (no cursor, no video) before auth, while video and cursor packets are being produced
+def nothing_before_auth(name, send, wait=1.5):
+    b=conn()
+    if send: b.sendall(send)
+    b.settimeout(wait)
+    try: d=b.recv(4096)
+    except socket.timeout: d=None
+    except ConnectionResetError: d=b""
+    b.close()
+    chk("E: no bytes before auth: "+name, d in (None,b""), d[:8] if d else d)
+nothing_before_auth("silent peer", None)
+nothing_before_auth("half hello", hello()[:15])
+nothing_before_auth("wrong token", hello(b"z"*len(TOK)))
+nothing_before_auth("v2 hello (old version)", hello(ver=2))
+nothing_before_auth("v4 hello", hello(ver=4))
+n,key,st=read_packets(cur,1.0); chk("E: current client undisturbed", n[2]>=20 and st=="ok", (n,key,st))
 # Phase C: eviction: 12 silent peers then a good client must get in fast
 sil=[conn() for _ in range(12)]; time.sleep(0.2)
 t0=time.time(); nc,ok=good(); dt=time.time()-t0

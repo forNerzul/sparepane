@@ -33,6 +33,7 @@ public class VideoDecoder {
     private final ConcurrentHashMap<Long, Long> queuedAt = new ConcurrentHashMap<>();
     private final AtomicLong recvFrames = new AtomicLong();
     private final AtomicLong renderedFrames = new AtomicLong();
+    private final AtomicLong recvRepeats = new AtomicLong();
     private final AtomicLong droppedFrames = new AtomicLong();
     private final AtomicLong decodeNanos = new AtomicLong();
     private final AtomicLong decodeSamples = new AtomicLong();
@@ -78,8 +79,10 @@ public class VideoDecoder {
         }
     }
 
-    public void onFrame(byte[] data, long ptsUs, boolean key) {
+    /** isRepeat: a host static-screen flush frame (unchanged image): counted in fps, excluded from received->decoded. */
+    public void onFrame(byte[] data, long ptsUs, boolean key, boolean isRepeat) {
         recvFrames.incrementAndGet();
+        if (isRepeat) recvRepeats.incrementAndGet();
         synchronized (lock) {
             if (codec == null) return;
             if (waitKey) {
@@ -98,7 +101,7 @@ public class VideoDecoder {
                 java.nio.ByteBuffer buf = codec.getInputBuffer(idx);
                 buf.clear();
                 buf.put(data);
-                queuedAt.put(ptsUs, System.nanoTime());
+                if (!isRepeat) queuedAt.put(ptsUs, System.nanoTime());
                 codec.queueInputBuffer(idx, 0, data.length, ptsUs, key ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
             } catch (RuntimeException e) {
                 Log.e(TAG, "queue input failed", e);
@@ -276,12 +279,12 @@ public class VideoDecoder {
             double secs = (now - last) / 1e9;
             last = now;
             long recv = recvFrames.getAndSet(0), rend = renderedFrames.getAndSet(0);
-            long drop = droppedFrames.getAndSet(0);
+            long drop = droppedFrames.getAndSet(0), reps = recvRepeats.getAndSet(0);
             long ns = decodeNanos.getAndSet(0), cnt = decodeSamples.getAndSet(0);
             if (recv == 0 && rend == 0) continue;
             Log.i(TAG, String.format(java.util.Locale.US,
-                    "stats: recv %.1f fps, rendered %.1f fps, dropped %d, avg received->decoded %.2f ms",
-                    recv / secs, rend / secs, drop, cnt > 0 ? ns / 1e6 / cnt : 0.0));
+                    "stats: recv %.1f fps (of which repeat frames %.1f), rendered %.1f fps, dropped %d, avg received->decoded %.2f ms (real frames only, %d samples)",
+                    recv / secs, reps / secs, rend / secs, drop, cnt > 0 ? ns / 1e6 / cnt : 0.0, cnt));
         }
     }
 }

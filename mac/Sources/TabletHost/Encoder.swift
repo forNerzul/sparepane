@@ -21,7 +21,7 @@ struct RepeatPlanner {
 /// Hardware H.264 encoder (S2): real-time, no B-frames, Annex-B output.
 final class Encoder {
     /// (isKeyframe, ptsMicros, annexB payload, encodedHostTimeNs for stats)
-    var onFrame: ((Bool, UInt64, Data) -> Void)?
+    var onFrame: ((Bool, Bool, UInt64, Data) -> Void)?   // isKey, isRepeat, pts, payload
     /// SPS+PPS in Annex-B, emitted on every keyframe (receiver dedups).
     var onConfig: ((Data) -> Void)?
     let stats: Stats
@@ -154,7 +154,7 @@ final class Encoder {
         // S9: trailing AUD tells the Qualcomm decoder the access unit is complete, so it need not wait for the next frame.
         out.append(contentsOf: H264.accessUnitDelimiter)
         let pts = UInt64(max(0, CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) * 1_000_000))
-        onFrame?(isKey, pts, out)
+        onFrame?(isKey, isRepeat, pts, out)
     }
 
     private static func annexBParameterSets(_ fmt: CMFormatDescription) -> Data? {

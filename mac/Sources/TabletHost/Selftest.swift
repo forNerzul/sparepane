@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import AppKit
 
 /// TD_SELFTEST=1: exercises the gesture state machine and coordinate mapping without posting any events.
 func runSelfTest() -> Never {
@@ -177,7 +178,7 @@ func runSelfTest() -> Never {
     chkB("token: expected + extra byte", Proto.tokenMatches(tok + [0], expected: tok), false)
     chkB("token: expected + zero padding vs shorter expected", Proto.tokenMatches(tok, expected: Array(tok[0..<16])), false)
     chkB("token: empty given", Proto.tokenMatches([], expected: tok), false)
-    func head(magic: String = "TDSP", version: UInt16 = 2, len: Int) -> [UInt8] {
+    func head(magic: String = "TDSP", version: UInt16 = 3, len: Int) -> [UInt8] {
         Array(magic.utf8) + [UInt8(version >> 8), UInt8(version & 0xff), 0x05, 0x00, 0x03, 0x20, UInt8(len)]
     }
     func hello(_ b: [UInt8]) -> String {
@@ -186,9 +187,11 @@ func runSelfTest() -> Never {
         case .failure(let e): return "err \(e.rawValue)"
         }
     }
-    chk2("hello: v2 ok", hello(head(len: 32)), "ok 1280x800 len 32")
+    chk2("hello: v3 ok", hello(head(len: 32)), "ok 1280x800 len 32")
     chk2("hello: v1 rejected", hello(head(version: 1, len: 32)), "err unsupported version")
-    chk2("hello: v3 rejected", hello(head(version: 3, len: 32)), "err unsupported version")
+    chk2("hello: v2 rejected", hello(head(version: 2, len: 32)), "err unsupported version")
+    chk2("hello: v4 rejected", hello(head(version: 4, len: 32)), "err unsupported version")
+    chk2("hello: host hello v3 bytes", Proto.hello(width: 1280, height: 800).map { String($0) }.joined(separator: ","), "84,68,83,80,0,3,5,0,3,32")
     chk2("hello: token length 0 rejected", hello(head(len: 0)), "err bad token length")
     chk2("hello: token length 65 rejected", hello(head(len: 65)), "err bad token length")
     chk2("hello: token length 64 ok", hello(head(len: 64)), "ok 1280x800 len 64")
@@ -220,6 +223,42 @@ func runSelfTest() -> Never {
     var rp0 = RepeatPlanner(count: 0, keyCount: 8)
     rp0.realFrame(key: true)
     chkB("repeat: count 0 disables", rp0.armed || rp0.timerFired(), false)
+    // S10: local pointer. Position mapping, visibility, packet encoding.
+    let cb = CGRect(x: 1440, y: -200, width: 1280, height: 800)
+    func cp(_ x: Double, _ y: Double, _ bounds: CGRect = cb, _ sw: Int = 1280, _ sh: Int = 800) -> String {
+        let r = cursorPosition(global: CGPoint(x: x, y: y), bounds: bounds, streamWidth: sw, streamHeight: sh)
+        return "\(r.visible) \(r.x),\(r.y)"
+    }
+    chk2("cursor: top-left hotspot", cp(1440, -200), "true 0,0")
+    chk2("cursor: inside", cp(2080, 200), "true 640,400")
+    chk2("cursor: fractional position floors", cp(1450.9, -189.2), "true 10,10")
+    chk2("cursor: last pixel", cp(2719.5, 599.5), "true 1279,799")
+    chk2("cursor: right edge is outside", cp(2720, 0), "false 0,0")
+    chk2("cursor: bottom edge is outside", cp(2000, 600), "false 0,0")
+    chk2("cursor: left of display", cp(1439.9, 0), "false 0,0")
+    chk2("cursor: above display", cp(2000, -200.1), "false 0,0")
+    chk2("cursor: on the main display", cp(100, 100), "false 0,0")
+    chk2("cursor: scaled bounds map to stream pixels", cp(319.5, 199.5, CGRect(x: 0, y: 0, width: 640, height: 400)), "true 639,399")
+    func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
+    chk2("cursor: position packet visible", hex(Proto.cursorPositionPacket(CursorPosition(visible: true, x: 0x0102, y: 0x0304))), "030101020304")
+    chk2("cursor: position packet hidden", hex(Proto.cursorPositionPacket(CursorPosition(visible: false, x: 0, y: 0))), "030000000000")
+    chk2("cursor: image packet", hex(Proto.cursorImagePacket(CursorImage(width: 2, height: 1, hotX: 1, hotY: 0, rgba: [1, 2, 3, 4, 5, 6, 7, 8]))),
+         "04" + "0002" + "0001" + "0001" + "0000" + "00000008" + "0102030405060708")
+    chk2("video flags: delta", String(Proto.videoFlags(key: false, isRepeat: false)), "0")
+    chk2("video flags: key", String(Proto.videoFlags(key: true, isRepeat: false)), "1")
+    chk2("video flags: repeat", String(Proto.videoFlags(key: false, isRepeat: true)), "2")
+    chk2("video flags: key + repeat", String(Proto.videoFlags(key: true, isRepeat: true)), "3")
+    let fa = fallbackArrow()
+    chkB("cursor: fallback arrow is a well-formed image with an opaque tip at the hotspot",
+         fa.width > 0 && fa.height > 0 && fa.rgba.count == fa.width * fa.height * 4 && (0..<fa.width).contains(fa.hotX) && (0..<fa.height).contains(fa.hotY)
+         && fa.rgba[(fa.hotY * fa.width + fa.hotX) * 4 + 3] == 255, true)
+    if let cur = NSCursor.currentSystem, let arrow = renderCursor(cur) {
+        let a = arrow.rgba
+        let premult = stride(from: 0, to: a.count, by: 4).allSatisfy { a[$0] <= a[$0 + 3] && a[$0 + 1] <= a[$0 + 3] && a[$0 + 2] <= a[$0 + 3] }
+        chkB("cursor: current system cursor renders to premultiplied RGBA with a hotspot inside",
+             arrow.width > 0 && a.count == arrow.width * arrow.height * 4 && premult && stride(from: 3, to: a.count, by: 4).contains { a[$0] == 255 }
+             && (0..<arrow.width).contains(arrow.hotX) && (0..<arrow.height).contains(arrow.hotY), true)
+    } else { print("SKIP cursor: current system cursor not readable here (the host falls back to the built-in arrow)") }
     print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }
