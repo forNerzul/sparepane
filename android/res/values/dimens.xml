@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- dp/sp only. Default = phone (a Flip5-class panel is ~1000x410 dp in landscape); values-sw600dp = tablet (a 10" 1280x800 panel at 160 dpi is 800x500 dp). -->
+<resources>
+    <dimen name="screen_padding">24dp</dimen>
+    <dimen name="content_max_width">520dp</dimen>
+    <dimen name="logo_size">72dp</dimen>
+    <dimen name="logo_gap">12dp</dimen>
+    <dimen name="text_status">22sp</dimen>
+    <dimen name="text_transport">13sp</dimen>
+    <dimen name="text_hint">14sp</dimen>
+    <dimen name="text_button">16sp</dimen>
+    <dimen name="gap_small">8dp</dimen>
+    <dimen name="gap_large">20dp</dimen>
+    <dimen name="button_min_height">48dp</dimen>
+    <dimen name="button_pad_h">28dp</dimen>
+    <dimen name="text_scan_hint">16sp</dimen>
+</resources>

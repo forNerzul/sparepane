@@ -40,6 +40,7 @@ public class ClientStateTest {
         clientStateTests(hs);
         inboxTests(hs);
         TransportTests.run(hs);
+        PanelGeometryTest.run();
         System.out.println((checks - failures) + "/" + checks + " state-machine checks passed");
         if (failures > 0) System.exit(1);
     }
@@ -48,7 +49,7 @@ public class ClientStateTest {
         FakeClock clock = new FakeClock();
         ClientState st = new ClientState(clock, null);
         check("fresh state: not paired, nothing pending", !st.isPaired() && st.pending() == null && st.failure() == null);
-        check("fresh state text offers QR or USB", st.statusText().startsWith("Not paired"));
+        check("fresh state text offers QR or USB", st.status() == ClientState.Status.NOT_PAIRED);
 
         // same-secret dedupe
         PairingUri a = link(hs, 1, "Mac");
@@ -60,7 +61,7 @@ public class ClientStateTest {
         check("duplicate keeps the original attempt", st.pending() == a && st.pendingFromQr());
         check("duplicate copy is wiped", zero(a2.secret()));
         check("duplicate does not restart the 5-minute window", clock.now - since == 1000 && !st.expireIfDue());
-        check("status shows the pairing in progress", st.statusText().equals("Pairing with Mac…"));
+        check("status shows the pairing in progress", st.status() == ClientState.Status.PAIRING && st.statusArg().equals("Mac"));
 
         // a different link supersedes: the old pending secret is wiped
         PairingUri b = link(hs, 50, "Other");
@@ -70,7 +71,7 @@ public class ClientStateTest {
         check("new link keeps its own secret", !zero(b.secret()));
 
         // a failure of the superseded attempt must not clobber the new link's state
-        st.pairingFailed(a, "the Mac refused the pairing code");
+        st.pairingFailed(a, ClientState.Reason.REFUSED);
         check("failure of a superseded link does not end the new attempt", st.pending() == b);
         check("failure of a superseded link is not shown for the new one", st.failure() == null);
 
@@ -83,11 +84,11 @@ public class ClientStateTest {
         clock.now += 1;
         check("link expires one millisecond later", st.expireIfDue());
         check("expired link is no longer pending", st.pending() == null);
-        check("expiry is reported as a failure text", st.failure() != null && st.failure().contains("expired"));
+        check("expiry is reported as a failure text", st.failure() == ClientState.Reason.EXPIRED);
         check("expired link's secret is wiped", zero(c.secret()));
-        check("status explains the expiry", st.statusText().contains("expired"));
+        check("status explains the expiry", st.status() == ClientState.Status.FAILED && st.failure() == ClientState.Reason.EXPIRED);
         check("an expired link can be delivered again", st.offer(link(hs, 90, "Mac"), true));
-        st.pairingFailed(st.pending(), "x");
+        st.pairingFailed(st.pending(), ClientState.Reason.CRYPTO);
 
         // the race: expiry observed for link D, a new link E arrives before the expiry is applied
         clock.now = 100_000;
@@ -105,14 +106,14 @@ public class ClientStateTest {
 
         // pre-hello EOF in mode 0: silent at first, the hint comes back after N attempts
         ClientState m0 = new ClientState(clock, new PairingStore.Pinned(hs, "Mac"));
-        check("paired state waits quietly", m0.statusText().equals("Waiting for Mac…"));
+        check("paired state waits quietly", m0.status() == ClientState.Status.WAITING);
         for (int i = 0; i < ClientState.EOFS_BEFORE_HINT - 1; i++) m0.preHelloEof();
-        check("a few pre-hello EOFs are not yet a hint", m0.statusText().equals("Waiting for Mac…"));
+        check("a few pre-hello EOFs are not yet a hint", m0.status() == ClientState.Status.WAITING);
         m0.preHelloEof();
-        check("after N pre-hello EOFs the hint is shown again", m0.statusText().contains("not running"));
-        check("a successful handshake clears the hint", m0.connected() && m0.statusText().equals("Waiting for Mac…"));
+        check("after N pre-hello EOFs the hint is shown again", m0.status() == ClientState.Status.WAITING_HINT);
+        check("a successful handshake clears the hint", m0.connected() && m0.status() == ClientState.Status.WAITING);
         for (int i = 0; i < ClientState.REJECTS_BEFORE_HINT; i++) m0.refused();
-        check("refusals after the host hello still produce the hint", m0.statusText().contains("no longer trusts"));
+        check("refusals after the host hello still produce the hint", m0.status() == ClientState.Status.WAITING_HINT);
 
         // pairedName refresh after the identity is regenerated
         File dir = Files.createTempDirectory("sparepane-state").toFile();
@@ -126,7 +127,7 @@ public class ClientStateTest {
             PairingStore reopened = new PairingStore(dir);
             ps.identity(reopened);
             check("identity regeneration drops the pin in the store", reopened.pinned() == null);
-            check("pairedName follows (no stale name, status says not paired)", !ps.isPaired() && ps.statusText().startsWith("Not paired"));
+            check("pairedName follows (no stale name, status says not paired)", !ps.isPaired() && ps.status() == ClientState.Status.NOT_PAIRED);
         } finally {
             deleteTree(dir);
         }

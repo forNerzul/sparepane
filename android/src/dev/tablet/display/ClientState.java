@@ -10,6 +10,12 @@ import java.security.MessageDigest;
 final class ClientState {
     interface Clock { long nowMs(); }
 
+    /** Why a pairing attempt failed. Texts live in res/values/strings.xml (and values-es) (this class stays free of Android resources). */
+    enum Reason { EXPIRED, LINK_INVALID, LINK_EXPIRED, UNEXPECTED_ANSWER, NO_PROOF, REFUSED, CRYPTO, STORE }
+
+    /** What the not-streaming screen says. */
+    enum Status { PAIRING, FAILED, NOT_PAIRED, WAITING, WAITING_HINT }
+
     static final long PAIRING_VALIDITY_MS = 5 * 60 * 1000L;
     static final int REJECTS_BEFORE_HINT = 2;
     static final int EOFS_BEFORE_HINT = 5;
@@ -19,7 +25,7 @@ final class ClientState {
     private PairingUri pending;        // in memory only; never persisted or logged
     private boolean pendingFromQr;
     private long pendingSinceMs;
-    private String failure;            // why the last pairing attempt failed; null = none
+    private Reason failure;            // why the last pairing attempt failed; null = none
     private String pairedName;         // pinned host name; null = not paired
     private int rejects;               // consecutive refusals of a MODE 0 handshake
     private int preHelloEofs;          // consecutive MODE 0 connection rounds closed before the host's hello
@@ -56,7 +62,7 @@ final class ClientState {
 
     synchronized PairingUri pending() { return pending; }
     synchronized boolean pendingFromQr() { return pendingFromQr; }
-    synchronized String failure() { return failure; }
+    synchronized Reason failure() { return failure; }
     synchronized int rejects() { return rejects; }
     synchronized boolean isPaired() { return pairedName != null; }
     synchronized String pairedName() { return pairedName; }
@@ -84,19 +90,19 @@ final class ClientState {
         pending = null;
         seen.wipe();
         lastSecretHash = null;   // a dead link may be delivered again
-        failure = "the pairing code expired";
+        failure = Reason.EXPIRED;
         return true;
     }
 
     /** A pairing attempt for `uri` failed. A superseded link's failure is not the new link's: only the pending link records it. */
-    synchronized void pairingFailed(PairingUri uri, String reason) {
+    synchronized void pairingFailed(PairingUri uri, Reason reason) {
         boolean current = pending == uri;
         finishPending(uri);
         if (current) failure = reason;
     }
 
     /** A link arrived but did not validate (or expired in the inbox): nothing is stored; say so. */
-    synchronized void linkRejected(String reason) { failure = reason; }
+    synchronized void linkRejected(Reason reason) { failure = reason; }
 
     /** A MODE 0 handshake was refused after the host's hello. */
     synchronized int refused() { return ++rejects; }
@@ -129,13 +135,14 @@ final class ClientState {
 
     synchronized void refreshPaired(PairingStore.Pinned pinned) { pairedName = pinned == null ? null : pinned.name; }
 
-    /** The text for the not-streaming screen. */
-    synchronized String statusText() {
-        if (pending != null) return "Pairing with " + pending.name + "…";
-        if (failure != null) return "Pairing failed: " + failure + ".\nScan a new QR on the Mac, or connect by USB with run.sh.";
-        if (pairedName == null) return "Not paired — scan the Mac's QR, or connect by USB with run.sh";
-        return rejects >= REJECTS_BEFORE_HINT || preHelloEofs >= EOFS_BEFORE_HINT
-                ? "Waiting for Mac… (Mac not running, or it no longer trusts this tablet — pair again)"
-                : "Waiting for Mac…";
+    /** What the not-streaming screen shows. {@link #statusArg} carries the Mac's name while pairing. */
+    synchronized Status status() {
+        if (pending != null) return Status.PAIRING;
+        if (failure != null) return Status.FAILED;
+        if (pairedName == null) return Status.NOT_PAIRED;
+        return rejects >= REJECTS_BEFORE_HINT || preHelloEofs >= EOFS_BEFORE_HINT ? Status.WAITING_HINT : Status.WAITING;
     }
+
+    /** The pending link's Mac name (for {@link Status#PAIRING}), else null. */
+    synchronized String statusArg() { return pending == null ? null : pending.name; }
 }

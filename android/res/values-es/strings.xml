@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sparepane</string>
+
+    <!-- Pantalla de espera / emparejamiento -->
+    <string name="status_waiting">Esperando la Mac…</string>
+    <string name="status_waiting_hint">Esperando la Mac…\nPuede que la app de la Mac no esté abierta, o que ya no confíe en este dispositivo. Vuelve a emparejar.</string>
+    <string name="status_pairing">Emparejando con %1$s…</string>
+    <string name="status_not_paired">Sin emparejar</string>
+    <string name="status_failed">No se pudo emparejar: %1$s.\nEscanea un código QR nuevo en la Mac o conecta por USB.</string>
+    <string name="hint_waiting">Mantén Sparepane abierta en la Mac. Conecta por USB o usa la misma red Wi-Fi.</string>
+    <string name="hint_not_paired">Muestra el código QR de emparejamiento en la Mac y toca el botón de abajo.</string>
+    <string name="pair_button">Emparejar con una Mac</string>
+    <string name="camera_denied">Permiso de cámara denegado. Permítelo en Ajustes > Aplicaciones > Sparepane, o empareja por USB.</string>
+
+    <!-- Motivo del fallo (se inserta en status_failed) -->
+    <string name="reason_expired">el código de emparejamiento venció</string>
+    <string name="reason_link_invalid">el enlace de emparejamiento no es válido</string>
+    <string name="reason_link_expired">el enlace de emparejamiento venció, escanea uno nuevo</string>
+    <string name="reason_unexpected_answer">respuesta inesperada de la Mac</string>
+    <string name="reason_no_proof">la Mac no comprobó su identidad</string>
+    <string name="reason_refused">la Mac rechazó el código (venció, ya se usó o es de otra Mac)</string>
+    <string name="reason_crypto">error criptográfico</string>
+    <string name="reason_store">no se pudo guardar el emparejamiento</string>
+
+    <!-- Línea de transporte -->
+    <string name="transport_via_usb">por USB</string>
+    <string name="transport_via_wifi">por Wi-Fi</string>
+    <string name="transport_wifi_searching">USB: sin conexión · Wi-Fi: buscando…</string>
+    <string name="transport_wifi_stored_silent">USB: sin conexión · Wi-Fi: la dirección guardada no responde</string>
+    <string name="transport_wifi_found_silent">USB: sin conexión · Wi-Fi: Mac encontrada, no responde</string>
+
+    <!-- Confirmar el reemplazo de la Mac emparejada -->
+    <string name="confirm_title">¿Emparejar con otra Mac?</string>
+    <string name="confirm_message">Este dispositivo está emparejado con «%1$s»\n%2$s\n\n¿Reemplazarla por «%3$s»?\n%4$s\n\nLa Mac muestra la huella de su clave en la ventana de emparejamiento.</string>
+    <string name="confirm_replace">Reemplazar</string>
+    <string name="confirm_keep">Conservar la actual</string>
+
+    <!-- Escáner de QR -->
+    <string name="scan_hint">Apunta la cámara al código QR de emparejamiento que muestra la Mac</string>
+    <string name="scan_not_ours">Ese no es un código de emparejamiento de Sparepane. Apunta la cámara al código que muestra la Mac.</string>
+    <string name="scan_camera_unavailable">La cámara no está disponible.\nEmpareja por USB con la app de la Mac o inténtalo de nuevo.</string>
+    <string name="scan_cancel">Cancelar</string>
+</resources>

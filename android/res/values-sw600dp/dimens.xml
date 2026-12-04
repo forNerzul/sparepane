@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="screen_padding">48dp</dimen>
+    <dimen name="content_max_width">640dp</dimen>
+    <dimen name="logo_size">112dp</dimen>
+    <dimen name="logo_gap">20dp</dimen>
+    <dimen name="text_status">28sp</dimen>
+    <dimen name="text_transport">15sp</dimen>
+    <dimen name="text_hint">17sp</dimen>
+    <dimen name="text_button">18sp</dimen>
+    <dimen name="gap_small">12dp</dimen>
+    <dimen name="gap_large">28dp</dimen>
+    <dimen name="button_min_height">56dp</dimen>
+    <dimen name="button_pad_h">36dp</dimen>
+    <dimen name="text_scan_hint">20sp</dimen>
+</resources>

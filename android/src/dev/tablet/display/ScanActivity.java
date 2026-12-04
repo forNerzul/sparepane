@@ -9,7 +9,6 @@ import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
-import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -56,19 +55,27 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         bar.setBackgroundColor(0x99000000);
         hint = new TextView(this);
         hint.setTextColor(Color.WHITE);
-        hint.setTextSize(20);
+        SystemUi.textSize(hint, this, R.dimen.text_scan_hint);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(24, 16, 24, 8);
-        hint.setText("Point the camera at the pairing QR code on the Mac");
+        int pad = SystemUi.dp(this, R.dimen.gap_small);
+        hint.setPadding(pad * 2, pad, pad * 2, pad / 2);
+        hint.setText(R.string.scan_hint);
         Button cancel = new Button(this);
-        cancel.setText("Cancel");
+        cancel.setText(R.string.scan_cancel);
         cancel.setOnClickListener(v -> finish());
         bar.addView(hint);
         bar.addView(cancel, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
         surface.getHolder().addCallback(this);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+        SystemUi.immersive(this);
+        SystemUi.padForInsets(bar, 0);   // the preview is full-bleed; the hint and Cancel stay clear of the cutout and bars
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) SystemUi.immersive(this);
     }
 
     @Override
@@ -118,7 +125,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             c.setParameters(p);
             previewW = p.getPreviewSize().width;
             previewH = p.getPreviewSize().height;
-            int rotation = getWindowManager().getDefaultDisplay().getRotation();
+            int rotation = getDisplay().getRotation();
             int degrees = rotation == Surface.ROTATION_90 ? 90 : rotation == Surface.ROTATION_180 ? 180 : rotation == Surface.ROTATION_270 ? 270 : 0;
             int orientation = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT ? (360 - (info.orientation + degrees) % 360) % 360
                     : (info.orientation - degrees + 360) % 360;
@@ -130,7 +137,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             Log.i(TAG, "scanner: camera " + id + " preview " + previewW + "x" + previewH + " orientation " + orientation);
         } catch (RuntimeException | IOException e) {
             Log.i(TAG, "scanner: camera unavailable: " + e.getMessage());
-            hint.setText("The camera is not available.\nPair over USB with the Mac app, or try again.");
+            hint.setText(R.string.scan_camera_unavailable);
             releaseCamera();
         }
     }
@@ -180,7 +187,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void onDecoded(String text) {
         if (!text.startsWith(PairingUri.PREFIX)) {
-            runOnUiThread(() -> hint.setText("That is not a Sparepane pairing code. Point the camera at the code shown by the Mac."));
+            runOnUiThread(() -> hint.setText(R.string.scan_not_ours));
             return;
         }
         if (done) return;

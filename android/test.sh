@@ -17,8 +17,8 @@ ZXING=libs/zxing-core-3.5.4.jar
 
 D=src/dev/tablet/display
 "$JAVA_BIN/javac" --release 11 -nowarn -classpath "$ZXING" -d "$OUT" \
-    $D/V4.java $D/PairingUri.java $D/PairingStore.java $D/PairingInbox.java $D/ClientState.java $D/Fingerprint.java $D/TransportPolicy.java $D/QrDecoder.java \
-    test/dev/tablet/display/V4Test.java test/dev/tablet/display/ClientStateTest.java test/dev/tablet/display/TransportTests.java test/dev/tablet/display/QrDecoderTest.java
+    $D/V4.java $D/PairingUri.java $D/PairingStore.java $D/PairingInbox.java $D/ClientState.java $D/Fingerprint.java $D/TransportPolicy.java $D/QrDecoder.java $D/PanelGeometry.java \
+    test/dev/tablet/display/PanelGeometryTest.java test/dev/tablet/display/V4Test.java test/dev/tablet/display/ClientStateTest.java test/dev/tablet/display/TransportTests.java test/dev/tablet/display/QrDecoderTest.java
 "$JAVA_BIN/java" -cp "$OUT" dev.tablet.display.V4Test ../docs/protocol-v4-vectors.json
 "$JAVA_BIN/java" -cp "$OUT:$ZXING" dev.tablet.display.ClientStateTest
 "$JAVA_BIN/java" -cp "$OUT:$ZXING" dev.tablet.display.QrDecoderTest test/fixtures

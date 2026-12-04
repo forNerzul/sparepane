@@ -78,7 +78,7 @@ public class StreamClient {
     private volatile Socket socket;
     private volatile LinkedBlockingQueue<byte[]> outQueue; // plaintext packets; null when not connected
     private volatile int streamW, streamH;
-    private volatile String transportLine = "";
+    private volatile TransportLine transportLine = TransportLine.NONE;
     private final Object lock = new Object();   // guards socket/sessionUri registration against link intake
     private PairingUri sessionUri;              // the URI the current session was started with (guarded by lock)
     private long lastDiscoveryRefreshMs;
@@ -118,9 +118,9 @@ public class StreamClient {
     }
 
     /** A URI arrived but did not validate (or expired before it was taken): nothing is stored; say so. */
-    public void rejectPairingUri() { rejectPairingUri("the pairing link is not valid"); }
+    public void rejectPairingUri() { rejectPairingUri(ClientState.Reason.LINK_INVALID); }
 
-    public void rejectPairingUri(String reason) {
+    public void rejectPairingUri(ClientState.Reason reason) {
         state.linkRejected(reason);
         listener.onStatusChanged();
     }
@@ -130,11 +130,13 @@ public class StreamClient {
     /** The pinned Mac (key, name, fallback address), or null when not paired. */
     public PairingStore.Pinned pinned() { return store.pinned(); }
 
-    /** The text for the not-streaming screen. */
-    public String statusText() { return state.statusText(); }
+    /** What the not-streaming screen says (MainActivity maps it to localized text). */
+    public ClientState.Status status() { return state.status(); }
+    public ClientState.Reason failure() { return state.failure(); }
+    public String statusArg() { return state.statusArg(); }
 
     /** The small second line while not streaming: which transports are being tried / used. */
-    public String transportText() { return transportLine; }
+    public TransportLine transportLine() { return transportLine; }
 
     public int getStreamWidth() { return streamW; }
     public int getStreamHeight() { return streamH; }
@@ -176,8 +178,8 @@ public class StreamClient {
         if (q != null) q.offer(packet);
     }
 
-    private void setTransportLine(String s) {
-        if (!s.equals(transportLine)) {
+    private void setTransportLine(TransportLine s) {
+        if (s != transportLine) {
             transportLine = s;
             listener.onStatusChanged();
         }
@@ -230,7 +232,7 @@ public class StreamClient {
             state.preHelloEof();
             listener.onStatusChanged();
         }
-        setTransportLine("USB: not connected · Wi-Fi: " + (!wifiTried ? "searching…" : found.isEmpty() ? "stored address not answering" : "Mac found, not answering"));
+        setTransportLine(!wifiTried ? TransportLine.WIFI_SEARCHING : found.isEmpty() ? TransportLine.WIFI_STORED_SILENT : TransportLine.WIFI_FOUND_SILENT);
         long now = nowMs();
         if (disc != null && found.isEmpty() && now - lastDiscoveryRefreshMs > DISCOVERY_REFRESH_MS) {
             lastDiscoveryRefreshMs = now;
@@ -307,7 +309,7 @@ public class StreamClient {
                 tx = hs.sender();
                 rx = hs.receiver();
             } catch (V4.HandshakeException e) {
-                handshakeFailed(uri, sentConfirm ? "the Mac did not prove its identity" : "unexpected answer from the Mac");
+                handshakeFailed(uri, sentConfirm ? ClientState.Reason.NO_PROOF : ClientState.Reason.UNEXPECTED_ANSWER);
                 throw e;
             } catch (SocketTimeoutException e) {
                 throw e;   // slow network, not a refusal: keep the state and retry
@@ -316,11 +318,11 @@ public class StreamClient {
                 // is not listening, or it is restarting); nothing was refused and no secret was spent, so keep the state and
                 // retry (and, in mode 0, count it: after a few rounds the screen says the Mac may not be running). After its
                 // hello: the host refused us and sent nothing else.
-                if (running && gotHostHello) handshakeFailed(uri, "the Mac refused the pairing code (expired, already used, or another Mac)");
+                if (running && gotHostHello) handshakeFailed(uri, ClientState.Reason.REFUSED);
                 if (!gotHostHello && (e instanceof EOFException || e instanceof SocketException)) throw new PreHelloEof("closed before the host hello");
                 throw e;
             } catch (GeneralSecurityException e) {
-                handshakeFailed(uri, "cryptographic error");
+                handshakeFailed(uri, ClientState.Reason.CRYPTO);
                 throw new IOException("handshake crypto error");
             }
             s.setSoTimeout(0);
@@ -333,7 +335,7 @@ public class StreamClient {
                 try {
                     store.savePinned(uri.hostKey, uri.name, keep == null ? null : keep.host, keep == null ? 0 : keep.port);
                 } catch (IOException e) {
-                    handshakeFailed(uri, "could not store the pairing");
+                    handshakeFailed(uri, ClientState.Reason.STORE);
                     throw e;
                 }
                 state.paired(uri);
@@ -346,7 +348,7 @@ public class StreamClient {
             state.connected();
             established[0] = true;
             policy.connected(ep.kind);
-            setTransportLine(ep.kind == Kind.USB ? "via USB" : "via Wi-Fi");
+            setTransportLine(ep.kind == Kind.USB ? TransportLine.VIA_USB : TransportLine.VIA_WIFI);
             listener.onStatusChanged();
 
             // Writer thread: the only owner of the socket output and of the C2H record counter.
@@ -413,7 +415,7 @@ public class StreamClient {
     }
 
     /** A refused handshake: mode 1 ends the pairing attempt (the secret is single use); mode 0 counts toward the hint. */
-    private void handshakeFailed(PairingUri uri, String reason) {
+    private void handshakeFailed(PairingUri uri, ClientState.Reason reason) {
         if (uri != null) {
             state.pairingFailed(uri, reason);
             Log.i(TAG, "pairing failed: " + reason);
