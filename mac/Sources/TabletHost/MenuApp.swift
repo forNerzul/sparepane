@@ -28,6 +28,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var usb: UsbAutomation?
     private var failure: String?
     private var usbStatus: UsbStatus = .off
+    private var deviceList: [DeviceInfo] = []
     private var snapshot: StatsSnapshot?
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
@@ -41,6 +42,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toggleItem = NSMenuItem(), pairItem = NSMenuItem(), pairedItem = NSMenuItem()
     private let screenItem = NSMenuItem(), axItem = NSMenuItem(), loginItem = NSMenuItem(), quitItem = NSMenuItem()
     private let pairedMenu = NSMenu()
+    private let devicesItem = NSMenuItem(), devicesMenu = NSMenu()
+    private var consentItems: [NSMenuItem] = []   // the open questions, shown at the top of the menu
+    private var consentKey = ""
+    private var devicesKey = ""
     private let sepPermissions = NSMenuItem.separator()
 
     override init() {
@@ -98,7 +103,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             rt.onFailure = { [weak self] m in self?.hostFailed(m) }
             runtime = rt
             if env["TD_APP_NO_ADB"] == nil {
-                let u = UsbAutomation(port: port)
+                // TD_APP_DEFAULTS_SUITE: diagnostics only, keeps device decisions out of the real preferences.
+                let defs = env["TD_APP_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) } ?? .standard
+                let u = UsbAutomation(port: port, defaults: defs)
+                deviceList = u.devices
+                u.onDevices = { [weak self] l in self?.deviceList = l; self?.refresh() }
                 u.pairingURI = { [weak self] in self?.makePairingURI() ?? "" }
                 u.pairedCount = { a.paired.list.count }
                 u.onStatus = { [weak self] s in self?.usbStatus = s; self?.refresh() }
@@ -166,22 +175,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if pairingWindow == nil {
             pairingWindow = PairingWindowController(lifetime: PairingSecrets.lifetime,
                                                     fingerprint: auth.map { fingerprintDisplay($0.identity.publicKey) } ?? "",
-                                                    wifiNote: { [weak self] in (self?.runtime?.wifiEnabled ?? true) ? "" : "Wi-Fi is off: only tablets plugged in by USB can pair." }) { [weak self] in self?.makePairingURI() ?? "" }
+                                                    wifiNote: { [weak self] in (self?.runtime?.wifiEnabled ?? true) ? "" : L(.wifiOffNote) }) { [weak self] in self?.makePairingURI() ?? "" }
         }
         pairingWindow?.show()
     }
 
     @objc private func removePaired(_ sender: NSMenuItem) {
         guard let auth, let key = sender.representedObject as? String, let raw = base64urlDecode(key) else { return }
-        let label = auth.paired.list.first { $0.key == key }?.label ?? "this tablet"
+        let label = auth.paired.list.first { $0.key == key }?.label ?? L(.thisScreen)
         let alert = NSAlert()
-        alert.messageText = "Remove \(label)?"
-        alert.informativeText = "It will have to be paired again before it can connect."
-        alert.addButton(withTitle: "Remove"); alert.addButton(withTitle: "Cancel")
+        alert.messageText = L(.removeTitle, label)
+        alert.informativeText = L(.removeInfo)
+        alert.addButton(withTitle: L(.remove)); alert.addButton(withTitle: L(.cancel))
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do { try auth.paired.remove(key: raw) } catch {
-            let e = NSAlert(); e.messageText = "Could not remove the tablet"; e.informativeText = error.localizedDescription; e.runModal()
+            let e = NSAlert(); e.messageText = L(.removeFailed); e.informativeText = error.localizedDescription; e.runModal()
         }
         refresh()
     }
@@ -197,8 +206,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
         } catch {
             let a = NSAlert()
-            a.messageText = "Could not change Open at login"
-            a.informativeText = "\(error.localizedDescription)\nThis works from Sparepane.app (best from /Applications)."
+            a.messageText = L(.loginFailed)
+            a.informativeText = L(.loginFailedInfo, error.localizedDescription)
             NSApp.activate(ignoringOtherApps: true); a.runModal()
         }
         refresh()
@@ -210,17 +219,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func buildMenu() {
         for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem] { i.isEnabled = false }
-        wifiToggleItem.title = "Allow Wi-Fi connections"; wifiToggleItem.action = #selector(toggleWifi); wifiToggleItem.target = self
+        wifiToggleItem.title = L(.allowWifi); wifiToggleItem.action = #selector(toggleWifi); wifiToggleItem.target = self
         toggleItem.action = #selector(toggleHost); toggleItem.target = self
-        pairItem.title = "Pair a tablet…"; pairItem.action = #selector(showPairing); pairItem.target = self
-        pairedItem.title = "Paired tablets"; pairedItem.submenu = pairedMenu
-        screenItem.title = "Grant Screen Recording…"; screenItem.action = #selector(openScreenRecording); screenItem.target = self
-        axItem.title = "Grant Accessibility (touch input)…"; axItem.action = #selector(openAccessibility); axItem.target = self
-        loginItem.title = "Open at login"; loginItem.action = #selector(toggleLogin); loginItem.target = self
-        quitItem.title = "Quit Sparepane"; quitItem.action = #selector(quit); quitItem.target = self; quitItem.keyEquivalent = "q"
+        pairItem.title = L(.pairScreen); pairItem.action = #selector(showPairing); pairItem.target = self
+        pairedItem.title = L(.pairedScreens); pairedItem.submenu = pairedMenu
+        devicesItem.title = L(.devices); devicesItem.submenu = devicesMenu; devicesMenu.autoenablesItems = false
+        screenItem.title = L(.grantScreenRecording); screenItem.action = #selector(openScreenRecording); screenItem.target = self
+        axItem.title = L(.grantAccessibility); axItem.action = #selector(openAccessibility); axItem.target = self
+        loginItem.title = L(.openAtLogin); loginItem.action = #selector(toggleLogin); loginItem.target = self
+        quitItem.title = L(.quit); quitItem.action = #selector(quit); quitItem.target = self; quitItem.keyEquivalent = "q"
         menu.delegate = self
         menu.autoenablesItems = false
-        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, wifiToggleItem, pairedItem,
+        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, wifiToggleItem, pairedItem, devicesItem,
                   sepPermissions, screenItem, axItem, .separator(), loginItem, .separator(), quitItem] { menu.addItem(i) }
     }
 
@@ -240,8 +250,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshStats() {
         if let s = snapshot, runtime?.connected == true {
-            videoItem.title = String(format: "Video: %.0f fps, %.1f ms host latency", s.sentFps, s.videoLatencyMs)
-            pointerItem.title = String(format: "Pointer: %.0f updates/s", s.cursorPerSec)
+            videoItem.title = L(.videoStats, s.sentFps, s.videoLatencyMs)
+            pointerItem.title = L(.pointerStats, s.cursorPerSec)
             videoItem.isHidden = false; pointerItem.isHidden = false
         } else { videoItem.isHidden = true; pointerItem.isHidden = true }
     }
@@ -264,21 +274,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = img
             button.appearsDisabled = !running
             button.toolTip = "Sparepane: \(p.title)"
+            // A pending device question: a "!" next to the icon (no sound, no focus change), the question sits at the top of the menu.
+            button.title = deviceList.contains { $0.consent == .asked && $0.present } ? " !" : ""
+            button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeft
         }
         if let label = runtime?.connectedLabel, case .connected = p {
-            tabletItem.title = "Tablet: \(label)"; tabletItem.isHidden = false
+            tabletItem.title = L(.screenLabel, label); tabletItem.isHidden = false
         } else { tabletItem.isHidden = true }
         let u = running ? usbStatus.text : ""
         usbItem.title = u; usbItem.isHidden = u.isEmpty
-        if running, let usb, !usb.hasBundledApk, usbStatus == .noDevice { usbItem.title = u + " (no APK bundled: install the tablet app yourself)" }
-        wifiItem.title = runtime?.wifiStatusText ?? ""; wifiItem.isHidden = !running
+        if running, let usb, !usb.hasBundledApk, usbStatus == .noDevice { usbItem.title = u + L(.usbNoApkHint) }
+        wifiItem.title = localizedWifiStatus(runtime?.wifiStatusText ?? ""); wifiItem.isHidden = !running
         wifiToggleItem.state = (runtime?.wifiEnabled ?? wifiPreference) ? .on : .off
         refreshStats()
-        toggleItem.title = running ? "Stop" : "Start"
+        toggleItem.title = running ? L(.stop) : L(.start)
         toggleItem.isEnabled = true
         pairItem.isEnabled = running
-        pairItem.title = running ? "Pair a tablet…" : "Pair a tablet… (start first)"
+        pairItem.title = running ? L(.pairScreen) : L(.pairScreenStartFirst)
         rebuildPaired()
+        rebuildDevices()
 
         // Permissions: only what is missing, each with a button to the right System Settings pane.
         let screenOK = CGPreflightScreenCaptureAccess(), axOK = AXIsProcessTrusted()
@@ -290,11 +304,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Diagnostics (TD_APP_DUMP_MENU=1): prints the visible menu whenever it changes, so states can be checked without clicking.
     private var lastDump = ""
     private func dumpMenu() {
-        let lines = menu.items.filter { !$0.isHidden }.map { i -> String in
-            i.isSeparatorItem ? "  ----" : "  [\(i.isEnabled ? (i.state == .on ? "x" : " ") : "-")] \(i.title)" + (i.submenu.map { " >" + $0.items.map(\.title).joined(separator: " | ") } ?? "")
+        func line(_ i: NSMenuItem, _ indent: String) -> [String] {
+            if i.isSeparatorItem { return ["\(indent)----"] }
+            var out = ["\(indent)[\(i.isEnabled ? (i.state == .on ? "x" : " ") : "-")] \(i.title)"]
+            if let sub = i.submenu { for c in sub.items { out += line(c, indent + "      ") } }
+            return out
         }
-        let d = lines.joined(separator: "\n")
-        if d != lastDump { lastDump = d; print("[menu] icon: \(statusItem?.button?.toolTip ?? "-")\n\(d)") }
+        let d = menu.items.filter { !$0.isHidden }.flatMap { line($0, "  ") }.joined(separator: "\n")
+        let attn = statusItem?.button?.title ?? ""
+        let full = "icon: \(statusItem?.button?.toolTip ?? "-")\(attn)\n\(d)"
+        if full != lastDump { lastDump = full; print("[menu] \(full)") }
     }
 
     private func rebuildPaired() {
@@ -303,14 +322,88 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if pairedMenu.items.map({ ($0.representedObject as? String) ?? "" }).joined(separator: ",") == key && !list.isEmpty { return }
         pairedMenu.removeAllItems()
         if list.isEmpty {
-            let none = NSMenuItem(title: "No paired tablets", action: nil, keyEquivalent: ""); none.isEnabled = false
+            let none = NSMenuItem(title: L(.noPairedScreens), action: nil, keyEquivalent: ""); none.isEnabled = false
             pairedMenu.addItem(none)
         }
         for c in list {
-            let it = NSMenuItem(title: "Remove \(c.label) (paired \(c.paired.prefix(10)))…", action: #selector(removePaired(_:)), keyEquivalent: "")
+            let it = NSMenuItem(title: L(.removePairedItem, c.label, String(c.paired.prefix(10))), action: #selector(removePaired(_:)), keyEquivalent: "")
             it.target = self; it.representedObject = c.key
             pairedMenu.addItem(it)
         }
-        pairedItem.title = list.isEmpty ? "Paired tablets" : "Paired tablets (\(list.count))"
+        pairedItem.title = list.isEmpty ? L(.pairedScreens) : L(.pairedScreensCount, list.count)
     }
+
+    // MARK: S1 device consent UI
+    //
+    // Choice: a highlighted question at the TOP of the menu (header + "Usar" / "Ignorar") plus a " !" next to the menu bar icon,
+    // not an NSAlert. A modal alert would steal focus from whatever the user is typing in the moment they plug a phone in (and
+    // a menu bar app has no window to anchor it to), and plugging happens often. The safe default (nothing is touched until the
+    // user answers) makes it fine for the question to wait until the menu is opened. All known devices live in "Dispositivos",
+    // each with Usar / Ignorar (checkmark = current decision) and Olvidar.
+
+    @objc private func decide(_ sender: NSMenuItem) {
+        guard let d = sender.representedObject as? [String: String], let serial = d["serial"], let what = d["do"] else { return }
+        switch what {
+        case "use": usb?.decide(serial: serial, .approved)
+        case "ignore": usb?.decide(serial: serial, .ignored)
+        default: usb?.decide(serial: serial, .forget)
+        }
+    }
+
+    private func decisionItem(_ title: String, _ serial: String, _ what: String, checked: Bool = false) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: #selector(decide(_:)), keyEquivalent: "")
+        it.target = self; it.representedObject = ["serial": serial, "do": what]; it.state = checked ? .on : .off
+        return it
+    }
+
+    private func rebuildDevices() {
+        // Open questions (device plugged in, not decided), on top.
+        let asked = deviceList.filter { $0.consent == .asked && $0.present }
+        let ck = asked.map { "\($0.serial)|\($0.model)" }.joined(separator: ",") + "/" + Loc.current.description
+        if ck != consentKey {
+            consentKey = ck
+            for i in consentItems { menu.removeItem(i) }
+            consentItems = []
+            var at = 0
+            for dev in asked {
+                let q = NSMenuItem(title: L(.consentQuestion, dev.model), action: nil, keyEquivalent: "")
+                q.isEnabled = false
+                q.attributedTitle = NSAttributedString(string: q.title, attributes: [.font: NSFont.menuFont(ofSize: 0).withWeight(.semibold)])
+                let items = [q, decisionItem(L(.use), dev.serial, "use"), decisionItem(L(.ignore), dev.serial, "ignore"), NSMenuItem.separator()]
+                for it in items { menu.insertItem(it, at: at); at += 1; consentItems.append(it) }
+            }
+        }
+        // The Dispositivos list.
+        let key = deviceList.map { "\($0.serial)|\($0.model)|\($0.consent)|\($0.present)" }.joined(separator: ",")
+        if key == devicesKey { return }
+        devicesKey = key
+        devicesMenu.removeAllItems()
+        if deviceList.isEmpty {
+            let none = NSMenuItem(title: L(.noDevices), action: nil, keyEquivalent: ""); none.isEnabled = false
+            devicesMenu.addItem(none)
+        }
+        for dev in deviceList {
+            let status: String
+            switch dev.consent {
+            case .approved: status = L(.deviceUsing)
+            case .ignored: status = L(.deviceIgnored)
+            case .asked, .unknown: status = L(.deviceUndecided)
+            }
+            let it = NSMenuItem(title: "\(dev.model) — \(status)" + (dev.present ? " (\(L(.deviceConnectedSuffix)))" : ""), action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            sub.addItem(decisionItem(L(.use), dev.serial, "use", checked: dev.consent == .approved))
+            sub.addItem(decisionItem(L(.ignore), dev.serial, "ignore", checked: dev.consent == .ignored))
+            sub.addItem(.separator())
+            let f = decisionItem(L(.forget), dev.serial, "forget"); f.isEnabled = dev.consent == .approved || dev.consent == .ignored
+            sub.addItem(f)
+            it.submenu = sub
+            devicesMenu.addItem(it)
+        }
+    }
+}
+
+extension Lang { var description: String { self == .es ? "es" : "en" } }
+extension NSFont {
+    func withWeight(_ w: NSFont.Weight) -> NSFont { NSFont.systemFont(ofSize: pointSize, weight: w) }
 }

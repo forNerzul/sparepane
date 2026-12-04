@@ -27,13 +27,13 @@ func writeQRPNG(_ text: String, path: String) -> Bool {
     return png.withUnsafeBytes { write(fd, $0.baseAddress, png.count) } == png.count
 }
 
-/// "Pair a tablet…": shows the QR of a fresh pairing URI and its remaining validity. The URI (it contains the single-use secret)
+/// "Pair a screen…": shows the QR of a fresh pairing URI and its remaining validity. The URI (it contains the single-use secret)
 /// is only ever held in memory here and drawn as a QR; it is never printed or logged.
 final class PairingWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let imageView = NSImageView()
     private let timeLabel = NSTextField(labelWithString: "")
-    private let newCode = NSButton(title: "New code", target: nil, action: nil)
+    private let newCode = NSButton(title: L(.newCode), target: nil, action: nil)
     private var timer: Timer?
     private var expires = Date.distantPast
     private let fpLabel = NSTextField(labelWithString: "")
@@ -45,18 +45,18 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
         self.makeURI = makeURI; self.lifetime = lifetime; self.wifiNote = wifiNote
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
-        window.title = "Pair a tablet"
+        window.title = L(.pairWindowTitle)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let title = NSTextField(wrappingLabelWithString: "In the Sparepane app on the tablet, tap \"Pair with a Mac\" and scan this code.\nOver USB the tablet is paired automatically.")
+        let title = NSTextField(wrappingLabelWithString: L(.pairBody))
         title.alignment = .center
         imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.setAccessibilityLabel("Pairing QR code")
+        imageView.setAccessibilityLabel(L(.qrLabel))
         timeLabel.alignment = .center
         fpLabel.alignment = .center
         fpLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        fpLabel.stringValue = fingerprint.isEmpty ? "" : "Mac key: \(fingerprint)"
-        fpLabel.toolTip = "The tablet shows this fingerprint when it is already paired with another Mac."
+        fpLabel.stringValue = fingerprint.isEmpty ? "" : L(.macKey, fingerprint)
+        fpLabel.toolTip = L(.macKeyTip)
         newCode.target = self; newCode.action = #selector(refresh)
         let stack = NSStackView(views: [title, imageView, timeLabel, fpLabel, newCode])
         stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX
@@ -108,11 +108,11 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
     private func tick() {
         let left = remaining
         if left <= 0 {
-            timeLabel.stringValue = "Code expired"
+            timeLabel.stringValue = L(.codeExpired)
             imageView.alphaValue = 0.15   // an expired code must not look scannable
         } else {
             let note = wifiNote()
-            timeLabel.stringValue = "Valid for \(formatRemaining(left)), single use" + (note.isEmpty ? "" : "\n\(note)")
+            timeLabel.stringValue = L(.codeValid, formatRemaining(left)) + (note.isEmpty ? "" : "\n\(note)")
         }
     }
 

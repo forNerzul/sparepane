@@ -59,6 +59,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>Sparepane</string>
     <key>CFBundleDisplayName</key><string>Sparepane</string>
@@ -74,6 +76,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# Permission prompt texts (Info.plist strings) in English and Spanish. The menu/window/alert texts live in the binary
+# (Sources/TabletHost/Localization.swift), so they need nothing here.
+for lang in en es; do
+    mkdir -p "$APP/Contents/Resources/$lang.lproj"
+    cp "$HERE/Resources/$lang.lproj/InfoPlist.strings" "$APP/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
 
 if [ -n "$APK" ]; then
     cp "$APK" "$APP/Contents/Resources/sparepane.apk"

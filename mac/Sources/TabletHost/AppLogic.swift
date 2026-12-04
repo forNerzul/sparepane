@@ -11,12 +11,12 @@ enum HostPhase: Equatable {
     case failed(String)
     var title: String {
         switch self {
-        case .stopped: return "Stopped"
-        case .starting: return "Starting…"
-        case .waiting: return "Waiting for tablet"
-        case .connected(.usb): return "Connected over USB"
-        case .connected(.wifi): return "Connected over Wi-Fi"
-        case .failed(let why): return "Error: \(why)"
+        case .stopped: return L(.stopped)
+        case .starting: return L(.starting)
+        case .waiting: return L(.waiting)
+        case .connected(.usb): return L(.connectedUsb)
+        case .connected(.wifi): return L(.connectedWifi)
+        case .failed(let why): return L(.failed, why)
         }
     }
 }
@@ -111,3 +111,66 @@ func hostPhase(running: Bool, connected: Bool, transport: Transport, failure: St
     if let failure { return .failed(failure) }
     return .stopped
 }
+
+// MARK: S1 device consent
+
+/// What the user decided about one adb device (serial). `asked` is transient (the question is on screen); only
+/// `approved` and `ignored` are persisted.
+enum DeviceConsent: Equatable { case unknown, asked, approved, ignored }
+
+/// unknown → asked (first sight) → approved | ignored; the user can flip approved/ignored or forget (→ unknown, asked again).
+/// Unplugging with the question unanswered returns to unknown, so the next plug asks again.
+struct DeviceConsentBook {
+    private var decisions: [String: DeviceConsent] = [:]   // approved / ignored only
+    private var asked: Set<String> = []
+
+    init() {}
+    /// From the persisted form ("approved"/"ignored" per serial); anything else is dropped.
+    init(persisted: [String: String]) {
+        for (serial, v) in persisted {
+            if v == "approved" { decisions[serial] = .approved } else if v == "ignored" { decisions[serial] = .ignored }
+        }
+    }
+    var persisted: [String: String] { decisions.mapValues { $0 == .approved ? "approved" : "ignored" } }
+    var decidedSerials: [String] { decisions.keys.sorted() }
+
+    func state(of serial: String) -> DeviceConsent { decisions[serial] ?? (asked.contains(serial) ? .asked : .unknown) }
+    /// The device is plugged in: true exactly when the user must now be asked (unknown → asked).
+    mutating func sighted(_ serial: String) -> Bool {
+        guard state(of: serial) == .unknown else { return false }
+        asked.insert(serial); return true
+    }
+    mutating func approve(_ serial: String) { decisions[serial] = .approved; asked.remove(serial) }
+    mutating func ignore(_ serial: String) { decisions[serial] = .ignored; asked.remove(serial) }
+    mutating func forget(_ serial: String) { decisions[serial] = nil; asked.remove(serial) }
+    mutating func unplugged(_ serial: String) { asked.remove(serial) }
+    mutating func resetAsked() { asked = [] }
+}
+
+/// `-s <serial>` of an adb argument list.
+func adbSerial(in args: [String]) -> String? {
+    guard let i = args.firstIndex(of: "-s"), i + 1 < args.count else { return nil }
+    return args[i + 1]
+}
+
+/// Whether an adb invocation may run for a device in this consent state. Default deny:
+///  - read-only queries needed to show the device name (`devices`, `getprop ro.product.model`) always run;
+///  - removing the `adb reverse` this app created (`reverse --remove`) runs for approved devices and after the user
+///    switched one to Ignore (undoing our own change);
+///  - everything else (install, reverse, am start, wake/keyguard, dumpsys, pm, push, unknown commands…) needs `approved`.
+func adbCommandAllowed(_ args: [String], consent: DeviceConsent) -> Bool {
+    var rest = args
+    if let i = rest.firstIndex(of: "-s"), i + 1 < rest.count { rest.removeSubrange(i...(i + 1)) }
+    if rest == ["devices"] || rest == ["devices", "-l"] || rest == ["shell", "getprop", "ro.product.model"] { return true }
+    if rest.count >= 3, rest[0] == "reverse", rest[1] == "--remove" { return consent == .approved || consent == .ignored }
+    return consent == .approved
+}
+
+/// Model name from `getprop ro.product.model` output; the serial when empty.
+func cleanModelName(_ out: String, fallback: String = "") -> String {
+    let m = out.trimmingCharacters(in: .whitespacesAndNewlines)
+    return m.isEmpty ? fallback : m
+}
+
+/// One row of the "Dispositivos" menu.
+struct DeviceInfo: Equatable { let serial: String; let model: String; let consent: DeviceConsent; let present: Bool }
