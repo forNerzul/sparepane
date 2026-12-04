@@ -13,52 +13,103 @@ func runSelfTest() -> Never {
     func run(_ evs: [TouchEvent], _ m: inout GestureMachine) -> [MouseAction] {
         evs.flatMap { m.handle($0, streamWidth: 1280, streamHeight: 800) }
     }
-    var m = GestureMachine()
-    check("tap", run([t(.down, 0, 1, 100, 200), t(.up, 0, 1, 100, 200)], &m), [.down(x: 100, y: 200), .up(x: 100, y: 200)])
-    m = GestureMachine()
-    check("drag", run([t(.down, 0, 1, 10, 10), t(.move, 0, 1, 20, 30), t(.move, 0, 1, 40, 50), t(.up, 0, 1, 40, 50)], &m),
-          [.down(x: 10, y: 10), .dragged(x: 20, y: 30), .dragged(x: 40, y: 50), .up(x: 40, y: 50)])
-    m = GestureMachine()
-    check("second finger mid-drag -> release then scroll",
-          run([t(.down, 0, 1, 100, 100), t(.move, 0, 1, 110, 100),
-               t(.down, 1, 2, 210, 100),                    // centroid (160,100)
-               t(.move, 0, 2, 110, 120), t(.move, 1, 2, 210, 140)], &m),
-          [.down(x: 100, y: 100), .dragged(x: 110, y: 100), .up(x: 110, y: 100), .move(x: 160, y: 100),
-           .scroll(dx: 0, dy: 10), .scroll(dx: 0, dy: 20)])
-    check("scroll ends on up, no button event", run([t(.up, 1, 2, 210, 140), t(.up, 0, 1, 110, 120)], &m), [])
-    check("after scroll a new tap works", run([t(.down, 0, 1, 5, 6), t(.up, 0, 1, 5, 6)], &m), [.down(x: 5, y: 6), .up(x: 5, y: 6)])
-    m = GestureMachine()
+    var now = 100.0                       // injected clock (seconds)
+    func mk() -> GestureMachine { GestureMachine(clock: { now }, doubleClickInterval: { 0.5 }) }
+    func D(_ x: Int, _ y: Int, _ c: Int = 1) -> MouseAction { .down(x: x, y: y, clicks: c) }
+    func G(_ x: Int, _ y: Int, _ c: Int = 1) -> MouseAction { .dragged(x: x, y: y, clicks: c) }
+    func U(_ x: Int, _ y: Int, _ c: Int = 1) -> MouseAction { .up(x: x, y: y, clicks: c) }
+    func tap(_ x: UInt16, _ y: UInt16, _ m: inout GestureMachine) -> [MouseAction] {
+        run([t(.down, 0, 1, x, y), t(.up, 0, 1, x, y)], &m)
+    }
+    var m = mk()
+    check("tap = move, then down+up", tap(100, 200, &m), [.move(x: 100, y: 200), D(100, 200), U(100, 200)])
+    m = mk()
+    check("finger down alone only moves the pointer", run([t(.down, 0, 1, 50, 60)], &m), [.move(x: 50, y: 60)])
+    check("  ...and no button is held", [m.buttonIsDown ? .scroll(dx: 1, dy: 1) : .scroll(dx: 0, dy: 0)], [.scroll(dx: 0, dy: 0)])
+    m = mk()
+    check("jitter within slop stays a tap at the touch-down point",
+          run([t(.down, 0, 1, 100, 100), t(.move, 0, 1, 102, 100), t(.move, 0, 1, 101, 99), t(.up, 0, 1, 101, 99)], &m),
+          [.move(x: 100, y: 100), D(100, 100), U(100, 100)])
+    m = mk()
+    check("drag: press at touch-down point when the finger moves, then dragged",
+          run([t(.down, 0, 1, 10, 10), t(.move, 0, 1, 20, 30), t(.move, 0, 1, 40, 50), t(.up, 0, 1, 40, 50)], &m),
+          [.move(x: 10, y: 10), D(10, 10), G(20, 30), G(40, 50), U(40, 50)])
+    m = mk()
+    check("two fingers before press: scroll, no button event at all",
+          run([t(.down, 0, 1, 100, 100), t(.down, 1, 2, 200, 100),   // centroid (150,100)
+               t(.move, 0, 2, 100, 120), t(.move, 1, 2, 200, 140), t(.up, 1, 2, 200, 140), t(.up, 0, 1, 100, 120)], &m),
+          [.move(x: 100, y: 100), .move(x: 150, y: 100), .scroll(dx: 0, dy: 10), .scroll(dx: 0, dy: 20)])
+    check("after scroll a new tap works", tap(5, 6, &m), [.move(x: 5, y: 6), D(5, 6), U(5, 6)])
+    m = mk()
     check("horizontal natural scroll", Array(run([t(.down, 0, 1, 100, 100), t(.down, 1, 2, 200, 100), t(.move, 0, 2, 90, 100)], &m).suffix(1)),
           [.scroll(dx: -5, dy: 0)])
-    m = GestureMachine()
-    check("cancel releases button", run([t(.down, 0, 1, 7, 8), t(.move, 0, 1, 9, 9), t(.cancel, 0, 1, 9, 9)], &m),
-          [.down(x: 7, y: 8), .dragged(x: 9, y: 9), .up(x: 9, y: 9)])
+    m = mk()
+    check("cancel releases a pressed button",
+          run([t(.down, 0, 1, 7, 8), t(.move, 0, 1, 40, 40), t(.cancel, 0, 1, 40, 40)], &m),
+          [.move(x: 7, y: 8), D(7, 8), G(40, 40), U(40, 40)])
+    m = mk()
+    check("cancel before press: nothing to release", run([t(.down, 0, 1, 7, 8), t(.cancel, 0, 1, 7, 8)], &m), [.move(x: 7, y: 8)])
     check("cancel when idle is a no-op", run([t(.cancel, 0, 1, 0, 0)], &m), [])
-    m = GestureMachine()
+    m = mk()
     _ = run([t(.down, 0, 1, 7, 8), t(.move, 0, 1, 12, 13)], &m)
-    check("disconnect releases button", m.reset(), [.up(x: 12, y: 13)])
+    check("disconnect releases a pressed button", m.reset(), [U(12, 13)])
     check("disconnect again is a no-op", m.reset(), [])
-    m = GestureMachine()
+    m = mk()
     _ = run([t(.down, 0, 1, 1, 1), t(.down, 1, 2, 3, 1)], &m)
     check("cancel while scrolling stops scroll", run([t(.cancel, 0, 2, 1, 1), t(.move, 0, 2, 50, 50)], &m), [])
-    m = GestureMachine()
-    check("out-of-range input clamped", run([t(.down, 0, 1, 5000, 5000), t(.up, 0, 1, 5000, 5000)], &m),
-          [.down(x: 1279, y: 799), .up(x: 1279, y: 799)])
+    m = mk()
+    check("out-of-range input clamped", tap(5000, 5000, &m), [.move(x: 1279, y: 799), D(1279, 799), U(1279, 799)])
+
+    // Double / triple click (S4): click state travels on down, dragged and up of that click.
+    m = mk(); now = 100
+    check("first tap = state 1", tap(300, 300, &m), [.move(x: 300, y: 300), D(300, 300), U(300, 300)])
+    now = 100.3
+    check("second tap within interval and 16px = state 2", tap(310, 308, &m), [.move(x: 310, y: 308), D(310, 308, 2), U(310, 308, 2)])
+    now = 100.6
+    check("third tap = state 3", tap(310, 308, &m), [.move(x: 310, y: 308), D(310, 308, 3), U(310, 308, 3)])
+    now = 100.9
+    check("fourth tap restarts at state 1", tap(310, 308, &m), [.move(x: 310, y: 308), D(310, 308), U(310, 308)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.6
+    check("too slow second tap = state 1", tap(300, 300, &m), [.move(x: 300, y: 300), D(300, 300), U(300, 300)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.2
+    check("too far second tap = state 1", tap(300, 317, &m), [.move(x: 300, y: 317), D(300, 317), U(300, 317)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.2
+    check("exactly 16px away still counts", tap(300, 316, &m), [.move(x: 300, y: 316), D(300, 316, 2), U(300, 316, 2)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.2
+    check("drag after a tap carries state 2 on down, dragged and up",
+          run([t(.down, 0, 1, 300, 300), t(.move, 0, 1, 320, 300), t(.up, 0, 1, 330, 300)], &m),
+          [.move(x: 300, y: 300), D(300, 300, 2), G(320, 300, 2), U(330, 300, 2)])
+    now = 100.4
+    check("a tap right after a drag is state 1", tap(330, 300, &m), [.move(x: 330, y: 300), D(330, 300), U(330, 300)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.2
+    _ = run([t(.down, 0, 1, 300, 300), t(.down, 1, 2, 400, 300), t(.move, 0, 2, 300, 310), t(.up, 1, 2, 400, 300), t(.up, 0, 1, 300, 310)], &m)
+    now = 100.3
+    check("a scroll between two taps neither counts as a click nor resets the count", tap(300, 300, &m), [.move(x: 300, y: 300), D(300, 300, 2), U(300, 300, 2)])
+    m = mk(); now = 100
+    _ = tap(300, 300, &m); now = 100.2
+    _ = run([t(.down, 0, 1, 300, 300), t(.move, 0, 1, 330, 300)], &m)
+    check("disconnect mid-drag releases with its click state", m.reset(), [U(330, 300, 2)])
 
     // S4 invariants over random packets: never a double press, a drag/up without a press,
     // a move/scroll while pressed, or a point outside the stream; reset always releases.
     var fuzzFailures = 0
     for _ in 0..<5000 {
-        var fm = GestureMachine(); var pressed = false
+        var fm = mk(); var pressed = false
         for _ in 0..<Int.random(in: 1...30) {
+            now += Double.random(in: 0...0.4)
             let e = t(TouchEvent.Action(rawValue: UInt8.random(in: 0...3))!, UInt8.random(in: 0...3), UInt8.random(in: 0...3),
                       UInt16.random(in: 0...UInt16.max), UInt16.random(in: 0...UInt16.max))
             for a in fm.handle(e, streamWidth: 1280, streamHeight: 800) {
                 func inStream(_ x: Int, _ y: Int) -> Bool { (0..<1280).contains(x) && (0..<800).contains(y) }
                 switch a {
-                case .down(let x, let y): if pressed || !inStream(x, y) { fuzzFailures += 1 }; pressed = true
-                case .up(let x, let y): if !pressed || !inStream(x, y) { fuzzFailures += 1 }; pressed = false
-                case .dragged(let x, let y): if !pressed || !inStream(x, y) { fuzzFailures += 1 }
+                case .down(let x, let y, let c): if pressed || !(1...3).contains(c) || !inStream(x, y) { fuzzFailures += 1 }; pressed = true
+                case .up(let x, let y, _): if !pressed || !inStream(x, y) { fuzzFailures += 1 }; pressed = false
+                case .dragged(let x, let y, _): if !pressed || !inStream(x, y) { fuzzFailures += 1 }
                 case .move, .scroll: if pressed { fuzzFailures += 1 }
                 }
             }
@@ -69,13 +120,34 @@ func runSelfTest() -> Never {
     else { failures += 1; print("FAIL fuzz invariants: \(fuzzFailures) violations") }
 
     // Android sender semantics (MainActivity): a finger-up packet still counts the lifting finger.
-    m = GestureMachine()
+    m = mk()
     check("android: first finger lifts first ends scroll cleanly",
           run([t(.down, 0, 1, 100, 100), t(.down, 1, 2, 300, 100), t(.move, 0, 2, 100, 150), t(.move, 1, 2, 300, 150),
                t(.up, 0, 2, 100, 150), t(.move, 0, 1, 300, 200), t(.up, 0, 1, 300, 200)], &m),
-          [.down(x: 100, y: 100), .up(x: 100, y: 100), .move(x: 200, y: 100), .scroll(dx: 0, dy: 25), .scroll(dx: 0, dy: 25)])
-    check("android: tap after that scroll works", run([t(.down, 0, 1, 5, 6), t(.up, 0, 1, 5, 6)], &m),
-          [.down(x: 5, y: 6), .up(x: 5, y: 6)])
+          [.move(x: 100, y: 100), .move(x: 200, y: 100), .scroll(dx: 0, dy: 25), .scroll(dx: 0, dy: 25)])
+    now += 5
+    check("android: tap after that scroll works", tap(5, 6, &m), [.move(x: 5, y: 6), D(5, 6), U(5, 6)])
+
+    // MouseAction -> CGEvent translation (R3-003): pure descriptors, no events posted.
+    let bd = CGRect(x: 1440, y: -200, width: 1280, height: 800)
+    func desc(_ a: MouseAction) -> [EventDescriptor] { eventDescriptors(for: a, streamWidth: 1280, streamHeight: 800, bounds: bd) }
+    func chkD(_ name: String, _ got: [EventDescriptor], _ want: [EventDescriptor]) {
+        if got == want { print("PASS \(name)") } else { failures += 1; print("FAIL \(name)\n  got:  \(got)\n  want: \(want)") }
+    }
+    let p0 = CGPoint(x: 1440 + 100, y: -200 + 200)
+    chkD("descriptor move", desc(.move(x: 100, y: 200)), [.mouse(.mouseMoved, p0, clickState: 0)])
+    chkD("descriptor down = move then press with click state", desc(D(100, 200, 2)),
+         [.mouse(.mouseMoved, p0, clickState: 0), .mouse(.leftMouseDown, p0, clickState: 2)])
+    chkD("descriptor dragged", desc(G(100, 200, 3)), [.mouse(.leftMouseDragged, p0, clickState: 3)])
+    chkD("descriptor up", desc(U(100, 200, 2)), [.mouse(.leftMouseUp, p0, clickState: 2)])
+    chkD("descriptor down clamps to display", desc(D(9999, 9999)),
+         [.mouse(.mouseMoved, CGPoint(x: 2719, y: 599), clickState: 0), .mouse(.leftMouseDown, CGPoint(x: 2719, y: 599), clickState: 1)])
+    // Quartz: positive wheel1 scrolls up (content moves down), positive wheel2 scrolls left (content moves right),
+    // so fingers moving down/right (dy, dx > 0) -> positive wheel values = content follows the fingers.
+    chkD("scroll: fingers down -> wheel1 positive", desc(.scroll(dx: 0, dy: 7)), [.scroll(wheel1: 7, wheel2: 0)])
+    chkD("scroll: fingers up -> wheel1 negative", desc(.scroll(dx: 0, dy: -7)), [.scroll(wheel1: -7, wheel2: 0)])
+    chkD("scroll: fingers right -> wheel2 positive", desc(.scroll(dx: 4, dy: 0)), [.scroll(wheel1: 0, wheel2: 4)])
+    chkD("scroll: fingers left -> wheel2 negative", desc(.scroll(dx: -4, dy: 3)), [.scroll(wheel1: 3, wheel2: -4)])
 
     let b = CGRect(x: 1440, y: -200, width: 1280, height: 800)
     func pt(_ x: Int, _ y: Int) -> CGPoint { mapToDisplay(x: x, y: y, streamWidth: 1280, streamHeight: 800, bounds: b) }

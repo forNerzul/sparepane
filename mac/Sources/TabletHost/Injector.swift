@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ApplicationServices
+import AppKit
 
 /// Turns touch packets into macOS mouse events on the virtual display (S4).
 /// Driven only by packets from the loopback-only Server; owns no listener or IPC.
@@ -9,7 +10,9 @@ final class InputInjector {
     private let displayID: CGDirectDisplayID
     private let streamWidth: Int, streamHeight: Int
     private let queue = DispatchQueue(label: "td.input", qos: .userInteractive)
-    private var machine = GestureMachine()
+    // Double-click interval is re-read per tap so a System Settings change applies immediately.
+    private var machine = GestureMachine(clock: { ProcessInfo.processInfo.systemUptime },
+                                         doubleClickInterval: { NSEvent.doubleClickInterval })
     private let source = CGEventSource(stateID: .hidSystemState)
     let trusted: Bool
 
@@ -46,31 +49,22 @@ final class InputInjector {
         queue.sync { [self] in machine.reset().forEach(post) }
     }
 
-    private func point(_ x: Int, _ y: Int) -> CGPoint {
+    private func post(_ a: MouseAction) {
         // Bounds re-read on every use: the user may rearrange displays.
-        mapToDisplay(x: x, y: y, streamWidth: streamWidth, streamHeight: streamHeight, bounds: CGDisplayBounds(displayID))
+        let bounds = CGDisplayBounds(displayID)
+        for d in eventDescriptors(for: a, streamWidth: streamWidth, streamHeight: streamHeight, bounds: bounds) { execute(d) }
     }
 
-    private func post(_ a: MouseAction) {
-        switch a {
-        case .down(let x, let y):
-            let p = point(x, y)
-            mouse(.mouseMoved, p)
-            mouse(.leftMouseDown, p)
-        case .dragged(let x, let y): mouse(.leftMouseDragged, point(x, y))
-        case .up(let x, let y): mouse(.leftMouseUp, point(x, y))
-        case .move(let x, let y): mouse(.mouseMoved, point(x, y))
-        case .scroll(let dx, let dy):
-            // Natural direction: positive wheel values move content down/right, i.e. follow the fingers.
-            let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                             wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)
+    /// Executes a descriptor; all decisions (types, points, click state, wheel values) were made by the pure translation.
+    private func execute(_ d: EventDescriptor) {
+        switch d {
+        case .mouse(let type, let p, let clickState):
+            guard let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
+            if type != .mouseMoved { ev.setIntegerValueField(.mouseEventClickState, value: Int64(clickState)) }
+            ev.post(tap: .cghidEventTap)
+        case .scroll(let wheel1, let wheel2):
+            let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: wheel1, wheel2: wheel2, wheel3: 0)
             ev?.post(tap: .cghidEventTap)
         }
-    }
-
-    private func mouse(_ type: CGEventType, _ p: CGPoint) {
-        guard let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
-        if type != .mouseMoved { ev.setIntegerValueField(.mouseEventClickState, value: 1) }
-        ev.post(tap: .cghidEventTap)
     }
 }
