@@ -21,6 +21,16 @@ enum HostPhase: Equatable {
     }
 }
 
+/// Menu bar template image (bundled as Resources/<name>.png and @2x) for a host phase (S3): stopped / waiting / connected.
+/// Starting counts as waiting; a failure shows as stopped (the host stopped itself).
+func statusIconName(for phase: HostPhase) -> String {
+    switch phase {
+    case .stopped, .failed: return "menubar-stopped"
+    case .starting, .waiting: return "menubar-waiting"
+    case .connected: return "menubar-connected"
+    }
+}
+
 struct AdbDevice: Equatable { let serial: String; let state: String }
 
 /// Parses `adb devices -l`.

@@ -59,6 +59,15 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
 - **One v3 packet per record** (plaintext). The first host record is the v3 hello `"TDSP"`, u16 3, u16 stream width, u16 stream
   height. Then video (types 1, 2), cursor position (3), cursor image (4). Client records: touch (type 10, exactly 8 bytes) and keyframe
   request (type 11, exactly 1 byte).
+- **Stream size follows the client's panel.** The hello's u16 width/height are the client's panel in physical pixels (a portrait report
+  is swapped to landscape; a side outside 320..8192 means the default 1280x800). After the client authenticated, and before it becomes
+  the current client, the host builds its virtual display, capture and encoder for that panel and announces the resulting **stream
+  size** in the v3 hello; the client scales the stream to its panel (touch is mapped per axis over the stream size). Rules (host,
+  `DisplayPlanner`): sides are rounded down to even. A panel whose long side is at most 1920 gets a 1:1 display (logical = panel =
+  stream; the 1280x800 tablet is unchanged). A denser panel gets a HiDPI display (logical = panel / 2, framebuffer = panel) and the
+  stream is that framebuffer scaled to a long side of 1920 with the same aspect (2640x1080 -> logical 1320x540, stream 1920x786).
+  The same plan keeps the existing display; a different one (tablet -> phone) rebuilds it, one client at a time. The pointer packets
+  and the cursor image are in stream pixels too (the cursor image is scaled by stream pixels per display point).
 - Limits: the host accepts client records of 17 to 1024 bytes (ciphertext + tag) and sends records of at most 16 MiB including the tag (`length ≤ 16 777 216`); a client
   should apply its own bound before allocating. A failed tag, a bad length, an unknown or ill-formed packet closes that connection
   (only that one). The counter must never wrap: at 2^64 − 1 the connection is closed.

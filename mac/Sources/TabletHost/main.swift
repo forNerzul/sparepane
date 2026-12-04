@@ -36,23 +36,20 @@ do {
     hostAuth = HostAuth(identity: identity, paired: paired, secrets: PairingSecrets())
 } catch { fail("error: \(error.localizedDescription)\nThe host identity / paired list live in the login Keychain (service \(keychainService)); allow access or unlock the Keychain and retry.") }
 print("[host] identity loaded (\(hostAuth.paired.list.count) paired tablet(s))")
-let width = VirtualDisplay.width, height = VirtualDisplay.height
-
-guard let display = VirtualDisplay() else { fail("error: could not create the virtual display") }
-print("[host] virtual display created, id=\(display.displayID) \(width)x\(height)@60")
+// S2: the display, capture and encoder follow the client's panel size; until a client connects it is the default 1280x800.
+let initialPlan = DisplayPlanner.plan(panelWidth: DisplayPlanner.defaultPanel.width, panelHeight: DisplayPlanner.defaultPanel.height)
 
 let stats = Stats()
-let server = Server(port: port, width: UInt16(width), height: UInt16(height), auth: hostAuth, stats: stats)
-let encoder: Encoder
-do { encoder = try Encoder(width: width, height: height, stats: stats) } catch { fail("error: encoder: \(error)") }
-
-encoder.onConfig = { server.publish(config: $0) }
-encoder.onFrame = { isKey, isRepeat, pts, data in server.publish(frame: data, isKey: isKey, isRepeat: isRepeat, pts: pts) }
-server.onKeyframeRequest = { encoder.requestKeyframe() }
+let server = Server(port: port, width: UInt16(initialPlan.streamWidth), height: UInt16(initialPlan.streamHeight), auth: hostAuth, stats: stats)
+// TD_SYNTHETIC=1: test pattern instead of capture; TD_NO_CAPTURE=1: no capture (diagnostics: display + listener without Screen Recording permission).
+let sourceKind: StreamPipeline.Source = ProcessInfo.processInfo.environment["TD_SYNTHETIC"] != nil ? .synthetic
+    : (ProcessInfo.processInfo.environment["TD_NO_CAPTURE"] != nil ? .none : .capture)
+let pipeline = StreamPipeline(server: server, stats: stats, source: sourceKind)
+pipeline.install()
 // T3: touch -> mouse injection (S4). Only fed by the loopback server; ignored if Accessibility is missing.
-let injector = InputInjector(displayID: display.displayID, streamWidth: width, streamHeight: height)
-server.onTouch = { injector.handle($0) }
-server.onDisconnect = { injector.releaseAll() }
+server.onDisconnect = { pipeline.releaseInput() }
+do { try pipeline.configure(plan: initialPlan) } catch { fail("error: \(error.localizedDescription)") }
+print("[host] virtual display created, id=\(pipeline.displayID ?? 0) \(initialPlan.logicalWidth)x\(initialPlan.logicalHeight)@60")
 
 do { try server.start() } catch { fail("error: \(error.localizedDescription)") }
 print("[host] listening on 127.0.0.1:\(port)")
@@ -81,25 +78,20 @@ if ProcessInfo.processInfo.environment["TD_PAIR"] != nil {
     }
 }
 stats.start { server.hasClient }
-// T9/S10: the pointer is drawn by the tablet, from position/image packets.
-let cursorTracker = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server)
-cursorTracker.prime()
-server.onConnect = { cursorTracker.wake() }   // S11b: the pointer is only polled while a client is connected
-if server.hasClient { cursorTracker.wake() }   // a client that connected before the callback was set
+// T9/S10: the pointer is drawn by the tablet, from position/image packets (the tracker lives in the pipeline).
+server.onConnect = { pipeline.wakeCursor() }   // S11b: the pointer is only polled while a client is connected
+if server.hasClient { pipeline.wakeCursor() }   // a client that connected before the callback was set
 
 /// Exits after the injector exists: release any held mouse button first (never leave it stuck down).
 func failReleasingInput(_ msg: String) -> Never {
-    injector.releaseAllSync()
+    pipeline.releaseInputSync()
     fail(msg)
 }
 
-let capture = Capture(encoder: encoder, stats: stats)
-capture.onFailure = { failReleasingInput(String(format: permissionHelp, "\($0)")) }
+pipeline.onCaptureFailure = { err, _ in failReleasingInput(String(format: permissionHelp, "\(err.localizedDescription)")) }
 
 func shutdownAndExit(_ code: Int32) -> Never {
-    injector.releaseAllSync()
-    cursorTracker.stop(); capture.stop(); encoder.stop(); wifiController.stop()
-    _ = display   // keep alive until here; process exit removes the virtual display
+    pipeline.stop(); wifiController.stop()   // process exit removes the virtual display
     exit(code)
 }
 signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN); signal(SIGHUP, SIG_IGN)   // SIGHUP: terminal window closed
@@ -118,13 +110,4 @@ let wifiToggleSource: DispatchSourceSignal = {
     s.resume(); return s
 }()
 
-let synthetic = SyntheticSource()
-if ProcessInfo.processInfo.environment["TD_SYNTHETIC"] != nil {
-    synthetic.start(encoder: encoder, stats: stats, width: width, height: height)   // diagnostics only
-}
-// TD_NO_CAPTURE=1 skips capture (diagnostics: verify display + listener without Screen Recording permission).
-if ProcessInfo.processInfo.environment["TD_NO_CAPTURE"] == nil && ProcessInfo.processInfo.environment["TD_SYNTHETIC"] == nil { Task {
-    do { try await capture.start(displayID: display.displayID, width: width, height: height); print("[host] capture started") }
-    catch { failReleasingInput(String(format: permissionHelp, "\(error.localizedDescription)")) }
-} }
 dispatchMain()

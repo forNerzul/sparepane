@@ -14,14 +14,9 @@ final class HostRuntime {
     var onFailure: ((String) -> Void)?
 
     private(set) var isRunning = false
-    private var display: VirtualDisplay?
     private var stats: Stats?
     private var server: Server?
-    private var encoder: Encoder?
-    private var injector: InputInjector?
-    private var cursorTracker: CursorTracker?
-    private var capture: Capture?
-    private var synthetic: SyntheticSource?
+    private var pipeline: StreamPipeline?   // display, capture, encoder, input and pointer, rebuilt per client panel size (S2)
     private var wifi: WifiController?
     private var generation = 0
     /// "Allow Wi-Fi connections" (persisted by the app). Changing it takes effect immediately while the host runs.
@@ -54,54 +49,32 @@ final class HostRuntime {
     func start() throws {
         guard !isRunning else { return }
         let env = ProcessInfo.processInfo.environment
-        let width = VirtualDisplay.width, height = VirtualDisplay.height
-        guard let display = VirtualDisplay() else { throw RuntimeError("could not create the virtual display") }
+        let plan = DisplayPlanner.plan(panelWidth: DisplayPlanner.defaultPanel.width, panelHeight: DisplayPlanner.defaultPanel.height)
         let stats = Stats()
         stats.printReports = false
-        let server = Server(port: port, width: UInt16(width), height: UInt16(height), auth: auth, stats: stats)
-        let encoder: Encoder
-        do { encoder = try Encoder(width: width, height: height, stats: stats) } catch { throw RuntimeError("encoder: \(error)") }
-        encoder.onConfig = { server.publish(config: $0) }
-        encoder.onFrame = { isKey, isRepeat, pts, data in server.publish(frame: data, isKey: isKey, isRepeat: isRepeat, pts: pts) }
-        server.onKeyframeRequest = { encoder.requestKeyframe() }
-        let injector = InputInjector(displayID: display.displayID, streamWidth: width, streamHeight: height)
-        server.onTouch = { injector.handle($0) }
-        do { try server.start() } catch { encoder.stop(); throw RuntimeError(error.localizedDescription) }   // display is released with this scope
+        let server = Server(port: port, width: UInt16(plan.streamWidth), height: UInt16(plan.streamHeight), auth: auth, stats: stats)
+        let source: StreamPipeline.Source = env["TD_SYNTHETIC"] != nil ? .synthetic : (env["TD_NO_CAPTURE"] != nil ? .none : .capture)
+        let pipeline = StreamPipeline(server: server, stats: stats, source: source)
+        pipeline.install()
+        generation += 1
+        let gen = generation
+        pipeline.onCaptureFailure = { [weak self] err, started in
+            guard let self, self.generation == gen else { return }
+            self.fail(started ? "Screen Recording is not allowed or capture failed (\(err.localizedDescription))" : "screen capture stopped: \(err.localizedDescription)", gen)
+        }
+        do { try pipeline.configure(plan: plan) } catch { pipeline.stop(); throw error }
+        do { try server.start() } catch { pipeline.stop(); throw RuntimeError(error.localizedDescription) }
         let wifi = WifiController(server: server, auth: auth, enabled: wifiEnabled)
         wifi.onChange = { [weak self] in self?.onChange?() }
         wifi.start()
         self.wifi = wifi
-        let cursor = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server)
-        cursor.prime()
-        server.onConnect = { [weak self] in cursor.wake(); DispatchQueue.main.async { self?.onChange?() } }
-        server.onDisconnect = { [weak self] in injector.releaseAll(); DispatchQueue.main.async { self?.onChange?() } }
+        server.onConnect = { [weak self] in pipeline.wakeCursor(); DispatchQueue.main.async { self?.onChange?() } }
+        server.onDisconnect = { [weak self] in pipeline.releaseInput(); DispatchQueue.main.async { self?.onChange?() } }
         stats.onReport = { [weak self] snap in DispatchQueue.main.async { self?.onStats?(snap) } }
         stats.start { server.hasClient }
-        self.display = display; self.stats = stats; self.server = server; self.encoder = encoder
-        self.injector = injector; self.cursorTracker = cursor
+        self.stats = stats; self.server = server; self.pipeline = pipeline
         isRunning = true
-        generation += 1
-        let gen = generation
-        print("[app] host started on 127.0.0.1:\(port) (\(wifiStatusText)), display \(display.displayID) bounds \(CGDisplayBounds(display.displayID))")
-
-        if env["TD_SYNTHETIC"] != nil {
-            let s = SyntheticSource(); s.start(encoder: encoder, stats: stats, width: width, height: height); synthetic = s
-        } else if env["TD_NO_CAPTURE"] == nil {
-            let capture = Capture(encoder: encoder, stats: stats)
-            self.capture = capture
-            capture.onFailure = { [weak self] err in
-                DispatchQueue.main.async { self?.fail("screen capture stopped: \(err.localizedDescription)", gen) }
-            }
-            let id = display.displayID
-            Task { @MainActor [weak self] in
-                do { try await capture.start(displayID: id, width: width, height: height) } catch {
-                    if self?.generation == gen { self?.fail("Screen Recording is not allowed or capture failed (\(error.localizedDescription))", gen) }
-                    else { capture.stop() }
-                    return
-                }
-                if self?.generation != gen { capture.stop() } else { print("[app] capture started") }   // stopped while capture was starting
-            }
-        }
+        print("[app] host started on 127.0.0.1:\(port) (\(wifiStatusText)), display \(pipeline.displayID ?? 0) bounds \(CGDisplayBounds(pipeline.displayID ?? 0))")
     }
 
     private func fail(_ message: String, _ gen: Int) {
@@ -114,16 +87,12 @@ final class HostRuntime {
         guard isRunning else { return }
         isRunning = false
         generation += 1
-        injector?.releaseAllSync()   // never leave the mouse button down
-        cursorTracker?.stop()
-        capture?.onFailure = nil
-        capture?.stop()
-        synthetic?.stop()
-        encoder?.stop()
+        server?.onClientPanel = nil
+        pipeline?.stop()   // releases any held mouse button, stops pointer/capture/encoder, drops the display
         wifi?.stop()
         server?.stop()
         stats?.stop()
-        display = nil; stats = nil; server = nil; wifi = nil; encoder = nil; injector = nil; cursorTracker = nil; capture = nil; synthetic = nil
+        stats = nil; server = nil; wifi = nil; pipeline = nil
         print("[app] host stopped")
         onChange?()
     }

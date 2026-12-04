@@ -11,9 +11,16 @@ final class Server {
     private(set) var boundPort: UInt16 = 0
     private var wifiPortOverride: UInt16?
     var wifiPort: UInt16 { wifiPortOverride ?? boundPort }
-    let streamWidth: UInt16, streamHeight: UInt16
+    /// Size announced in the host hello. Set at init; with `onClientPanel` it follows the panel of the client being admitted.
+    private(set) var streamWidth: UInt16, streamHeight: UInt16
     let stats: Stats
     private let auth: HostAuth
+
+    /// S2: called (on the connection's thread, outside every lock) once a client authenticated and BEFORE it becomes current, with its
+    /// panel size from the hello. Reconfigures display/capture/encoder for it and returns the stream size to announce; nil rejects
+    /// the client. Calls are serialized (one client at a time). Unset (self-tests): the stream size given at init is kept.
+    var onClientPanel: ((UInt16, UInt16) -> (UInt16, UInt16)?)?
+    private let panelLock = NSLock()   // held from the panel callback until the client became current (order: panelLock, then lock)
 
     /// Called when the client asks for (or connects and needs) a keyframe.
     var onKeyframeRequest: (() -> Void)?
@@ -297,29 +304,40 @@ final class Server {
         }
         guard writeAll(conn.fd, hostConfirm) else { return }
 
+        panelLock.lock()
+        // A client that will not be admitted (Wi-Fi while USB is current, server stopped) must never reconfigure the display.
+        lock.lock(); let admit = !stopped && admissibleLocked(conn); lock.unlock()
+        if !admit { panelLock.unlock(); return }
+        if let onClientPanel {
+            guard let (sw, sh) = onClientPanel(w, h) else { panelLock.unlock(); print("[server] cannot set up the display for this client, dropping it"); return }
+            lock.lock(); streamWidth = sw; streamHeight = sh; lock.unlock()
+        }
+
         // Authenticated: replace any existing client. The swap happens under the lock; onDisconnect (release of any
         // held button) is called only AFTER the swap. Touches are dispatched under the same lock after an isCurrent
         // check (see below), so every touch the old client got accepted was enqueued to the injector before the
         // swap, and the release enqueued here is ordered after all of them: no stale event can follow the release.
         lock.lock()
-        if stopped || !admissibleLocked(conn) { lock.unlock(); return }   // stop()/Wi-Fi off/USB arrived while this connection was between claim and publication
+        if stopped || !admissibleLocked(conn) { lock.unlock(); panelLock.unlock(); return }   // stop()/Wi-Fi off/USB arrived while this connection was between claim and publication
         let old = current
         conn.send = est.send
         conn.clientKey = est.clientKey
         current = conn
         conn.refs += 1   // for the queued hello below
+        let (helloW, helloH) = (streamWidth, streamHeight)
         if let old { shutdownLocked(old) }
         // The hello is queued while `current` is swapped, so nothing a publisher queues for this client (frames,
         // cursor packets: they all see `current == conn` only after this section) can precede it on the wire.
         sendQueue.async { [self] in
-            if !sendRecord(conn, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
+            if !sendRecord(conn, Proto.hello(width: helloW, height: helloH)) { drop(conn) }
             release(conn)
         }
         conn.pendingImage = latestImage; conn.pendingPos = latestPos   // S10: current cursor, right after the hello
         scheduleFlushLocked(conn)
         lock.unlock()
+        panelLock.unlock()   // the new client is current: the next one may reconfigure
         if old != nil { onDisconnect?() }
-        print("[server] client connected over \(conn.transport == .usb ? "USB" : "Wi-Fi") (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
+        print("[server] client connected over \(conn.transport == .usb ? "USB" : "Wi-Fi") (panel \(w)x\(h), stream \(helloW)x\(helloH), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
         onConnect?()
         onKeyframeRequest?()
 

@@ -43,7 +43,7 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
 
     init(lifetime: TimeInterval, fingerprint: String = "", wifiNote: @escaping () -> String = { "" }, makeURI: @escaping () -> String) {
         self.makeURI = makeURI; self.lifetime = lifetime; self.wifiNote = wifiNote
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 570), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = L(.pairWindowTitle)
         window.isReleasedWhenClosed = false
@@ -58,7 +58,10 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
         fpLabel.stringValue = fingerprint.isEmpty ? "" : L(.macKey, fingerprint)
         fpLabel.toolTip = L(.macKeyTip)
         newCode.target = self; newCode.action = #selector(refresh)
-        let stack = NSStackView(views: [title, imageView, timeLabel, fpLabel, newCode])
+        let appIcon = NSImageView(image: NSApp.applicationIconImage)
+        appIcon.imageScaling = .scaleProportionallyUpOrDown
+        appIcon.setAccessibilityElement(false)
+        let stack = NSStackView(views: [appIcon, title, imageView, timeLabel, fpLabel, newCode])
         stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -69,6 +72,7 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
             stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor),
             stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor),
             stack.bottomAnchor.constraint(equalTo: window.contentView!.bottomAnchor),
+            appIcon.widthAnchor.constraint(equalToConstant: 64), appIcon.heightAnchor.constraint(equalToConstant: 64),
             title.widthAnchor.constraint(equalToConstant: 320),
             imageView.widthAnchor.constraint(equalToConstant: 300), imageView.heightAnchor.constraint(equalToConstant: 300),
         ])

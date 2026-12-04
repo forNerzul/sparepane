@@ -262,14 +262,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let running = runtime?.isRunning ?? false
         stateItem.title = p.title
         if let button = statusItem?.button {
-            let name: String
-            switch p {
-            case .connected: name = "ipad.landscape.badge.play"
-            case .waiting, .starting: name = "ipad.landscape"
-            default: name = "ipad.landscape"
-            }
-            let img = NSImage(systemSymbolName: name, accessibilityDescription: "Sparepane: \(p.title)")
-                ?? NSImage(systemSymbolName: "display", accessibilityDescription: "Sparepane")
+            let a11y = "Sparepane: \(p.title)"
+            // Bundled template images (S3, design/icons/menubar, 1x + @2x); outside the app bundle (CLI/dev) fall back to a system symbol.
+            let img: NSImage?
+            if let t = NSImage(named: statusIconName(for: p)) { img = t; t.accessibilityDescription = a11y }
+            else { img = NSImage(systemSymbolName: "ipad.landscape", accessibilityDescription: a11y) }
             img?.isTemplate = true
             button.image = img
             button.appearsDisabled = !running
@@ -312,7 +309,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let d = menu.items.filter { !$0.isHidden }.flatMap { line($0, "  ") }.joined(separator: "\n")
         let attn = statusItem?.button?.title ?? ""
-        let full = "icon: \(statusItem?.button?.toolTip ?? "-")\(attn)\n\(d)"
+        let iconName = (statusItem?.button?.image?.name()).map { " [\($0)\(statusItem?.button?.image?.isTemplate == true ? ", template" : "")]" } ?? " [no image]"
+        let full = "icon: \(statusItem?.button?.toolTip ?? "-")\(iconName)\(attn)\n\(d)"
         if full != lastDump { lastDump = full; print("[menu] \(full)") }
     }
 

@@ -174,6 +174,7 @@ func runSelfTest() -> Never {
     failures += selfTestV4()   // S5: v4 handshake, records, vectors, pairing, identity
     failures += selfTestApp()  // S7: menu bar app logic
     failures += selfTestWifi() // S3/S6: Wi-Fi listener rules, LAN selection, fingerprint
+    failures += selfTestDisplayPlan() // S2: per-client display mode and stream size
     // S9: trailing access unit delimiter
     chk2("aud: delimiter bytes", H264.accessUnitDelimiter.map { String($0) }.joined(separator: ","), "0,0,0,1,9,240")
     // S9: static-screen flush planner

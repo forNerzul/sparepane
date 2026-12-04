@@ -9,7 +9,7 @@ struct CursorPosition: Equatable {
     var y: UInt16
 }
 
-/// Cursor image (S10): RGBA8, premultiplied alpha, 1 point = 1 pixel, hotspot in pixels from the top-left.
+/// Cursor image (S10): RGBA8, premultiplied alpha, in stream pixels (scaled by stream pixels per display point, S2), hotspot in pixels from the top-left.
 struct CursorImage: Equatable {
     var width: Int, height: Int, hotX: Int, hotY: Int
     var rgba: [UInt8]
@@ -40,15 +40,19 @@ func fallbackArrow() -> CursorImage {
     return CursorImage(width: w, height: h, hotX: 0, hotY: 0, rgba: px)
 }
 
-/// Renders a cursor at 1x (the virtual display is non-HiDPI, 1:1) to premultiplied RGBA. Nil if it cannot be drawn.
-func renderCursor(_ c: NSCursor) -> CursorImage? {
+/// Renders a cursor to premultiplied RGBA. `scale` = stream pixels per display point: 1 when the stream is the 1:1 display (the
+/// tablet), otherwise (HiDPI / downscaled stream, S2) the cursor is scaled so it keeps its size relative to the content.
+/// Nil if it cannot be drawn.
+func renderCursor(_ c: NSCursor, scale: Double = 1) -> CursorImage? {
     let img = c.image
-    let w = Int(img.size.width.rounded(.up)), h = Int(img.size.height.rounded(.up))
-    guard w > 0, h > 0, w <= Proto.maxCursorEdge, h <= Proto.maxCursorEdge else { return nil }
+    let pw = Int(img.size.width.rounded(.up)), ph = Int(img.size.height.rounded(.up))
+    let k = scale.isFinite && scale > 0 ? scale : 1
+    let w = Int((Double(pw) * k).rounded(.up)), h = Int((Double(ph) * k).rounded(.up))
+    guard pw > 0, ph > 0, w > 0, h > 0, w <= Proto.maxCursorEdge, h <= Proto.maxCursorEdge else { return nil }
     var rect = CGRect(x: 0, y: 0, width: w, height: h)
     var cg: CGImage?
-    // Prefer the real 1x bitmap; otherwise let AppKit pick a representation and scale it down.
-    if let rep = img.representations.first(where: { $0.pixelsWide == w && $0.pixelsHigh == h }) as? NSBitmapImageRep { cg = rep.cgImage }
+    // Prefer the real 1x bitmap; otherwise let AppKit pick a representation and scale it.
+    if k == 1, let rep = img.representations.first(where: { $0.pixelsWide == w && $0.pixelsHigh == h }) as? NSBitmapImageRep { cg = rep.cgImage }
     if cg == nil { cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil) }
     guard let cg, let space = CGColorSpace(name: CGColorSpace.sRGB),
           let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
@@ -56,7 +60,7 @@ func renderCursor(_ c: NSCursor) -> CursorImage? {
     ctx.interpolationQuality = .high
     ctx.draw(cg, in: rect)
     let bytes = [UInt8](UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
-    let hx = max(0, min(Int(c.hotSpot.x.rounded()), w - 1)), hy = max(0, min(Int(c.hotSpot.y.rounded()), h - 1))
+    let hx = max(0, min(Int((c.hotSpot.x * k).rounded()), w - 1)), hy = max(0, min(Int((c.hotSpot.y * k).rounded()), h - 1))
     return CursorImage(width: w, height: h, hotX: hx, hotY: hy, rgba: bytes)
 }
 
@@ -172,7 +176,9 @@ final class CursorTracker {
 
     private func checkImage() {   // main queue
         let img: CursorImage
-        if let cur = NSCursor.currentSystem, let r = renderCursor(cur) { img = r }
+        let b = CGDisplayBounds(displayID)
+        let pointScale = b.width > 0 ? Double(streamWidth) / b.width : 1
+        if let cur = NSCursor.currentSystem, let r = renderCursor(cur, scale: pointScale) { img = r }
         else {
             if !warnedFallback { warnedFallback = true; print("[cursor] system cursor not readable: using the built-in arrow") }
             img = fallbackArrow()
