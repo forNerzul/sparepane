@@ -12,6 +12,10 @@ PLATFORM_JAR="$SDK/platforms/android-30/android.jar"   # device runs Android 11 
 export JAVA_HOME="${JAVA_HOME:-$(brew --prefix openjdk)}"
 JAVA_BIN="$JAVA_HOME/bin"
 
+# Vendored ZXing core (QR decoding): pinned, verified against libs/SHA256SUMS before every build; nothing is downloaded.
+(cd libs && shasum -a 256 -c SHA256SUMS >/dev/null) || { echo "libs/ checksum mismatch: refusing to build with the vendored jar" >&2; exit 1; }
+ZXING="libs/zxing-core-3.5.4.jar"
+
 OUT=build
 KEYSTORE="$OUT/debug.keystore"
 rm -rf "$OUT/gen" "$OUT/classes" "$OUT/dex" "$OUT"/*.apk "$OUT/res.zip"
@@ -30,7 +34,7 @@ echo "2/6 Linking resources and manifest (generates R.java)"
 
 echo "3/6 Compiling Java"
 "$JAVA_BIN/javac" --release 11 -nowarn \
-    -classpath "$PLATFORM_JAR" \
+    -classpath "$PLATFORM_JAR:$ZXING" \
     -d "$OUT/classes" \
     $(find src "$OUT/gen" -name '*.java')
 
@@ -38,6 +42,7 @@ echo "4/6 Converting to DEX"
 "$BUILD_TOOLS/d8" --release --min-api 30 \
     --lib "$PLATFORM_JAR" \
     --output "$OUT/dex" \
+    "$ZXING" \
     $(find "$OUT/classes" -name '*.class')
 (cd "$OUT/dex" && zip -q -u ../unsigned.apk classes.dex)
 

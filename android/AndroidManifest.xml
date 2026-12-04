@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.tablet.display"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
 
-    <!-- Needed for the loopback socket to the Mac host (reached via adb reverse). -->
+    <!-- Loopback socket to the Mac host (adb reverse) and Wi-Fi to the paired Mac; NSD discovery needs no extra permission. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only for scanning the pairing QR; requested at runtime when the user taps "Pair with a Mac", never earlier. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
         android:label="@string/app_name"
@@ -22,6 +26,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- QR scanner: opened by MainActivity only (not exported, no intent filter). -->
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize" />
         <!-- The only entry point for pairing links (S4/S5), for adb: `am start -n dev.tablet.display/.PairingReceiverActivity` with the string extra pairing_uri.
              android:permission makes the system refuse every caller without DUMP (granted to the adb shell user, not to ordinary
              apps, since DUMP is signature|privileged|development). MainActivity is exported for the launcher and ignores pairing data.
