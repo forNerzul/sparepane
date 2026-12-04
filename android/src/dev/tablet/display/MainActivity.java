@@ -2,7 +2,6 @@ package dev.tablet.display;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
@@ -50,11 +49,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int panelW = Math.max(dm.widthPixels, dm.heightPixels);
         int panelH = Math.min(dm.widthPixels, dm.heightPixels);
 
-        client = new StreamClient(panelW, panelH, this);
+        client = new StreamClient(panelW, panelH, new PairingStore(getFilesDir()), this);
         // A recreated activity (process death / config change) or a relaunch from Recents gets the ORIGINAL launch
         // intent again: its token may be older than the stored one, so only a genuinely new launch may apply it.
         boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-        applyToken(savedInstanceState == null && !fromHistory ? getIntent() : null);
+        applyPairingIntent(savedInstanceState == null && !fromHistory ? getIntent() : null);
+        updateStatusText();
         decoder = new VideoDecoder(client);
         client.setDecoder(decoder);
         decoder.setFirstFrameCallback(() -> runOnUiThread(() -> setStreaming(true)));
@@ -65,26 +65,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        applyToken(intent);
-    }
-
-    /** Takes the `token` extra (from `am start --es token ...`), keeps the latest in private prefs (S3). */
-    private void applyToken(Intent intent) {
-        SharedPreferences prefs = getSharedPreferences("td", MODE_PRIVATE);
-        String t = intent == null ? null : intent.getStringExtra("token");
-        if (t != null && !t.isEmpty()) {
-            prefs.edit().putString("token", t).apply();
-            intent.removeExtra("token");   // apply an intent token only once; prefs stay the source of truth
-            setIntent(intent);
-        } else t = prefs.getString("token", null);
-        client.setToken(t);
+        applyPairingIntent(intent);
         updateStatusText();
     }
 
+    /**
+     * Takes a pairing URI from the launching intent's data (VIEW sparepane://pair?..., from `am start -d` or, later, the
+     * QR scanner). Strictly validated; held in memory until pairing succeeds or fails; the secret is never logged. The
+     * intent data is dropped after use so a recreate or Recents relaunch cannot replay it.
+     */
+    private void applyPairingIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
+        String raw = intent.getDataString();
+        intent.setData(null);
+        setIntent(intent);
+        if (raw == null || !raw.startsWith("sparepane:")) return;
+        PairingUri uri = PairingUri.parse(raw);
+        if (uri == null) client.rejectPairingUri();
+        else client.setPairingUri(uri);
+    }
+
     private void updateStatusText() {
-        status.setText(!client.hasToken() ? "Waiting for Mac… (start with run.sh)"
-                : client.isTokenRejected() ? "Waiting for Mac… (Mac not running or token rejected — re-run run.sh)"
-                : "Waiting for Mac…");
+        status.setText(client.statusText());
     }
 
     @Override
@@ -144,7 +146,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     }
 
     @Override
-    public void onTokenRejected(boolean rejected) {
+    public void onStatusChanged() {
         runOnUiThread(this::updateStatusText);
     }
 

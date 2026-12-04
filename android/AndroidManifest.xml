@@ -21,6 +21,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Pairing URI (S4; not BROWSABLE, so web pages cannot trigger it): sparepane://pair?... from `am start -d` (USB) or the QR scanner. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="sparepane" android:host="pair" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
