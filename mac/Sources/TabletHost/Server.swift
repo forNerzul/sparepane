@@ -77,6 +77,12 @@ final class Server {
     private static let maxPendingHellos = 8
     private var pending: [Conn] = []   // unauthenticated connections, oldest first; guarded by lock
 
+    /// shutdown(2) under the lock, and only while a reference is still held: release() closes the fd only after
+    /// the last ref drops (under this same lock), so a shutdown here can never hit a closed/reused fd number.
+    private func shutdownLocked(_ conn: Conn) {
+        if conn.refs > 0 { shutdown(conn.fd, SHUT_RDWR) }
+    }
+
     /// Drops one reference; closes the fd exactly once, when the reader and every queued send are finished.
     /// Until then the fd number stays reserved, so it cannot be reused by a later connection.
     private func release(_ conn: Conn) {
@@ -106,10 +112,10 @@ final class Server {
         // peers can never lock out a fresh reconnect.
         lock.lock()
         var evicted: Conn?
-        if pending.count >= Server.maxPendingHellos { evicted = pending.removeFirst() }
+        if pending.count >= Server.maxPendingHellos { evicted = pending.removeFirst(); shutdownLocked(evicted!) }
         pending.append(conn)
         lock.unlock()
-        if let evicted { print("[server] too many pending connections: evicting the oldest"); shutdown(evicted.fd, SHUT_RDWR) }
+        if evicted != nil { print("[server] too many pending connections: evicting the oldest") }
         let result = authenticate(conn.fd)
         lock.lock()
         let stillPending = pending.firstIndex { $0 === conn }.map { pending.remove(at: $0) } != nil
@@ -124,8 +130,9 @@ final class Server {
         let old = current
         current = conn
         conn.refs += 1   // for the queued hello below
+        if let old { shutdownLocked(old) }
         lock.unlock()
-        if let old { shutdown(old.fd, SHUT_RDWR); onDisconnect?() }
+        if old != nil { onDisconnect?() }
         print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
         sendQueue.async { [self] in
             if !writeAll(conn.fd, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
@@ -162,9 +169,9 @@ final class Server {
     private func drop(_ conn: Conn) {
         lock.lock()
         let wasCurrent = current === conn
-        if wasCurrent { current = nil }
+        if wasCurrent { current = nil; shutdownLocked(conn) }
         lock.unlock()
-        if wasCurrent { print("[server] client disconnected"); shutdown(conn.fd, SHUT_RDWR); onDisconnect?() }
+        if wasCurrent { print("[server] client disconnected"); onDisconnect?() }
     }
 
     func publish(config: Data) {

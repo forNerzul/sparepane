@@ -14,6 +14,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 public class StreamClient {
     public interface Listener {
         void onDisconnected();
+        /** The host closed the connection right after our hello, without answering: token (or version) rejected. */
+        void onTokenRejected(boolean rejected);
     }
 
     private static final String TAG = "TabletDisplay";
@@ -21,6 +23,7 @@ public class StreamClient {
     private static final int TYPE_CONFIG = 1;
     private static final int TYPE_TOUCH = 10;
     private static final int TYPE_REQUEST_KEYFRAME = 11;
+    private static final int REJECTS_BEFORE_HINT = 2;
     private static final int MAX_PAYLOAD = 8 * 1024 * 1024;
 
     private final int panelW, panelH;
@@ -31,6 +34,7 @@ public class StreamClient {
     private volatile Socket socket;
     private volatile LinkedBlockingQueue<byte[]> outQueue; // null when not connected
     private volatile int streamW, streamH;
+    private volatile int rejects;     // consecutive EOFs between our hello and the host hello
     private volatile byte[] token; // UTF-8, 1..64 bytes; null = do not connect
 
     public StreamClient(int panelW, int panelH, Listener listener) {
@@ -49,8 +53,11 @@ public class StreamClient {
         if (b != null && (b.length < 1 || b.length > 64)) b = null;
         byte[] old = token;
         token = b;
+        if (!java.util.Arrays.equals(old, b)) rejects = 0;
         if (!java.util.Arrays.equals(old, b)) closeSocket(); // reconnect with the new token
     }
+
+    public boolean isTokenRejected() { return rejects >= REJECTS_BEFORE_HINT; }
 
     public boolean hasToken() { return token != null; }
 
@@ -138,7 +145,14 @@ public class StreamClient {
             out.flush();
 
             byte[] host = new byte[10];
-            in.readFully(host);
+            try {
+                in.readFully(host);
+            } catch (java.io.EOFException e) {
+                // Closed right after our hello with no host hello: the host refused it (wrong token/version).
+                if (running && token != null && ++rejects == REJECTS_BEFORE_HINT) listener.onTokenRejected(true);
+                throw e;
+            }
+            if (rejects != 0) { rejects = 0; listener.onTokenRejected(false); }
             if (host[0] != 'T' || host[1] != 'D' || host[2] != 'S' || host[3] != 'P') {
                 throw new IOException("bad host hello magic");
             }

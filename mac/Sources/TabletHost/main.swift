@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 
 setvbuf(stdout, nil, _IOLBF, 0)
+signal(SIGPIPE, SIG_IGN)   // a send to a shut-down peer must be a normal EPIPE drop, never kill the host
 if ProcessInfo.processInfo.environment["TD_SELFTEST"] != nil { runSelfTest() }
 
 func fail(_ msg: String) -> Never {

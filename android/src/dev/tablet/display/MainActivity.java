@@ -48,7 +48,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int panelH = Math.min(dm.widthPixels, dm.heightPixels);
 
         client = new StreamClient(panelW, panelH, this);
-        applyToken(getIntent());
+        // A recreated activity (process death / config change) or a relaunch from Recents gets the ORIGINAL launch
+        // intent again: its token may be older than the stored one, so only a genuinely new launch may apply it.
+        boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        applyToken(savedInstanceState == null && !fromHistory ? getIntent() : null);
         decoder = new VideoDecoder(client);
         client.setDecoder(decoder);
         decoder.setFirstFrameCallback(() -> runOnUiThread(() -> setStreaming(true)));
@@ -66,14 +69,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     private void applyToken(Intent intent) {
         SharedPreferences prefs = getSharedPreferences("td", MODE_PRIVATE);
         String t = intent == null ? null : intent.getStringExtra("token");
-        if (t != null && !t.isEmpty()) prefs.edit().putString("token", t).apply();
-        else t = prefs.getString("token", null);
+        if (t != null && !t.isEmpty()) {
+            prefs.edit().putString("token", t).apply();
+            intent.removeExtra("token");   // apply an intent token only once; prefs stay the source of truth
+            setIntent(intent);
+        } else t = prefs.getString("token", null);
         client.setToken(t);
         updateStatusText();
     }
 
     private void updateStatusText() {
-        status.setText(client.hasToken() ? "Waiting for Mac…" : "Waiting for Mac… (start with run.sh)");
+        status.setText(!client.hasToken() ? "Waiting for Mac… (start with run.sh)"
+                : client.isTokenRejected() ? "Waiting for Mac… (token rejected — re-run run.sh)"
+                : "Waiting for Mac…");
     }
 
     @Override
@@ -116,6 +124,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     @Override
     public void onDisconnected() {
         runOnUiThread(() -> setStreaming(false));
+    }
+
+    @Override
+    public void onTokenRejected(boolean rejected) {
+        runOnUiThread(this::updateStatusText);
     }
 
     // SurfaceHolder.Callback
