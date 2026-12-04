@@ -87,7 +87,7 @@ final class HostRuntime {
         guard isRunning else { return }
         isRunning = false
         generation += 1
-        server?.onClientPanel = nil
+        server?.clearClientPanel()
         pipeline?.stop()   // releases any held mouse button, stops pointer/capture/encoder, drops the display
         wifi?.stop()
         server?.stop()

@@ -25,6 +25,11 @@ func selfTestDisplayPlan() -> Int {
        p(1320, 540, true, 1280, 524))
     let ph = plan(2640, 1080)
     eq("plan: pixel size of the HiDPI phone mode is 2x logical", p(ph.pixelWidth, ph.pixelHeight, false, 0, 0), p(2640, 1080, false, 0, 0))
+    let hp = plan(2640, 1080)
+    func ok(_ n: String, _ got: Bool, _ want: Bool) { if got == want { print("PASS \(n)") } else { failures += 1; print("FAIL \(n)") } }
+    ok("accepts: exact HiDPI mode", hp.accepts(width: 1320, height: 540, pixelWidth: 2640, pixelHeight: 1080), true)
+    ok("accepts: default 800x500 mode rejected", hp.accepts(width: 800, height: 500, pixelWidth: 800, pixelHeight: 500), false)
+    ok("accepts: 1:1 mode where HiDPI planned rejected", hp.accepts(width: 1320, height: 540, pixelWidth: 1320, pixelHeight: 540), false)
     func name(_ name: String, _ got: String, _ want: String) {
         if got == want { print("PASS \(name)") } else { failures += 1; print("FAIL \(name) got \(got) want \(want)") }
     }

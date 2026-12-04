@@ -4,8 +4,8 @@ import CoreGraphics
 /// Everything that depends on the client's panel size (S2): virtual display, encoder, capture (or the synthetic source), input
 /// injector and pointer tracker. Shared by the CLI host (main.swift) and the menu bar app (HostRuntime). `configure(plan:)` builds
 /// it for a plan and rebuilds it when the plan changes (tablet -> phone); an identical plan is a no-op, so the tablet's reconnects
-/// keep the same display. All of `configure`/`stop` run on the main thread; the Server's per-connection threads reach it through
-/// `Server.onClientPanel`, which hops to main.
+/// keep the same display. `configure`/`stop` run on a dedicated serial queue (never the main queue: the display callbacks and the
+/// capture setup need main to stay free); the Server's connection threads reach it through `Server.onClientPanel`, bounded wait.
 final class StreamPipeline {
     enum Source { case capture, synthetic, none }
 
@@ -20,6 +20,7 @@ final class StreamPipeline {
     private var display: VirtualDisplay?
     private var capture: Capture?
     private var synthetic: SyntheticSource?
+    private let queue = DispatchQueue(label: "sparepane.pipeline")
     private var generation = 0
     private var stopped = false
     private(set) var plan: DisplayPlan?
@@ -36,20 +37,31 @@ final class StreamPipeline {
         server.onKeyframeRequest = { [weak self] in self?.encoder?.requestKeyframe() }
         server.onTouch = { [weak self] in self?.injector?.handle($0) }
         server.onClientPanel = { [weak self] w, h in
-            DispatchQueue.main.sync { self?.reconfigure(panelWidth: Int(w), panelHeight: Int(h)) }
+            guard let self else { return nil }
+            var result: (UInt16, UInt16)?
+            let done = DispatchSemaphore(value: 0)
+            self.queue.async { result = self.reconfigure(panelWidth: Int(w), panelHeight: Int(h)); done.signal() }
+            guard done.wait(timeout: .now() + 20) == .success else { print("[display] reconfiguration timed out"); return nil }
+            return result
         }
     }
 
-    /// Server thread -> main: the stream size for this client's panel, nil if the display could not be built.
+    /// Pipeline queue: the stream size for this client's panel, nil if the display could not be built.
     private func reconfigure(panelWidth: Int, panelHeight: Int) -> (UInt16, UInt16)? {
         guard !stopped else { return nil }
         let p = DisplayPlanner.plan(panelWidth: panelWidth, panelHeight: panelHeight)
-        do { try configure(plan: p) } catch { print("[display] cannot configure for panel \(panelWidth)x\(panelHeight): \(error.localizedDescription)"); return nil }
+        do { try build(plan: p) } catch {
+            print("[display] cannot configure for panel \(panelWidth)x\(panelHeight): \(error.localizedDescription)")
+            if self.plan == nil { server.dropCurrent() }   // the old pipeline is gone: do not leave its client frozen
+            return nil
+        }
         return (UInt16(p.streamWidth), UInt16(p.streamHeight))
     }
 
-    /// Main thread. Builds (or rebuilds) display, encoder, capture, injector and pointer tracker for `plan`.
-    func configure(plan p: DisplayPlan) throws {
+    /// Builds (or rebuilds) display, encoder, capture, injector and pointer tracker for `plan`.
+    func configure(plan p: DisplayPlan) throws { try queue.sync { try build(plan: p) } }
+
+    private func build(plan p: DisplayPlan) throws {
         if p == plan, display != nil { return }
         let rebuilding = plan != nil
         teardown()
@@ -93,6 +105,7 @@ final class StreamPipeline {
     private func teardown() {
         generation += 1
         oldID = display?.displayID ?? 0
+        plan = nil
         injector?.releaseAllSync()   // never leave the mouse button down
         cursor?.stop()
         capture?.onFailure = nil; capture?.stop()
@@ -110,7 +123,7 @@ final class StreamPipeline {
             var ids = [CGDirectDisplayID](repeating: 0, count: 32); var n: UInt32 = 0
             CGGetOnlineDisplayList(32, &ids, &n)
             if !ids.prefix(Int(n)).contains(id) { return }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            Thread.sleep(forTimeInterval: 0.1)
         }
         print("[display] warning: previous virtual display \(id) is still online")
     }
@@ -120,8 +133,6 @@ final class StreamPipeline {
     func releaseInputSync() { injector?.releaseAllSync() }
 
     func stop() {
-        stopped = true
-        teardown()
-        plan = nil
+        queue.sync { stopped = true; teardown() }
     }
 }

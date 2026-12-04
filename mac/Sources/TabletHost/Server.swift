@@ -376,6 +376,17 @@ final class Server {
         drop(conn)
     }
 
+    /// Drops the current client (its pipeline is gone) and tells the owner.
+    func dropCurrent() {
+        lock.lock()
+        let old = current
+        if let old { current = nil; shutdownLocked(old) }
+        lock.unlock()
+        if old != nil { print("[server] client disconnected"); onDisconnect?() }
+    }
+
+    func clearClientPanel() { panelLock.lock(); onClientPanel = nil; panelLock.unlock() }
+
     private func drop(_ conn: Conn) {
         lock.lock()
         let wasCurrent = current === conn
