@@ -3,7 +3,7 @@ import Foundation
 /// Periodic stats (S7): fps and average per-stage time, printed to stdout every ~2 s.
 final class Stats {
     private let lock = NSLock()
-    private var captured = 0, encoded = 0, sent = 0, dropped = 0, cursor = 0
+    private var captured = 0, encoded = 0, sent = 0, dropped = 0, cursor = 0, skipped = 0
     private var captureToEncodedMs = 0.0, encodedToSentMs = 0.0
     private var timer: DispatchSourceTimer?
     private var last = Date()
@@ -23,19 +23,20 @@ final class Stats {
         lock.lock(); sent += 1; encodedToSentMs += ms; lock.unlock()
     }
     func cursorPacket() { lock.lock(); cursor += 1; lock.unlock() }
+    func skippedFrame() { lock.lock(); skipped += 1; lock.unlock() }
     func droppedFrame() { lock.lock(); dropped += 1; lock.unlock() }
 
     private func report(connected: Bool) {
         lock.lock()
         let now = Date(), dt = now.timeIntervalSince(last); last = now
-        let c = captured, e = encoded, s = sent, d = dropped, cu = cursor
+        let c = captured, e = encoded, s = sent, d = dropped, cu = cursor, sk = skipped
         let ce = e > 0 ? captureToEncodedMs / Double(e) : 0
         let es = s > 0 ? encodedToSentMs / Double(s) : 0
-        captured = 0; encoded = 0; sent = 0; dropped = 0; cursor = 0; captureToEncodedMs = 0; encodedToSentMs = 0
+        captured = 0; encoded = 0; sent = 0; dropped = 0; cursor = 0; skipped = 0; captureToEncodedMs = 0; encodedToSentMs = 0
         lock.unlock()
         let f = { (n: Int) in String(format: "%.1f", Double(n) / dt) }
-        print(String(format: "[stats] client=%@ capture=%@ fps encode=%@ fps sent=%@ fps dropped=%d cursor=%@ pos/s capture->encoded=%.2f ms encoded->sent=%.2f ms",
-                     connected ? "yes" : "no", f(c), f(e), f(s), d, f(cu), ce, es))
+        print(String(format: "[stats] client=%@ capture=%@ fps unchanged=%@ fps encode=%@ fps sent=%@ fps dropped=%d cursor=%@ pos/s capture->encoded=%.2f ms encoded->sent=%.2f ms",
+                     connected ? "yes" : "no", f(c), f(sk), f(e), f(s), d, f(cu), ce, es))
         fflush(stdout)
     }
 }

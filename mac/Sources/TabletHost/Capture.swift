@@ -55,10 +55,35 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
               let atts = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = atts.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let pb = CMSampleBufferGetImageBuffer(sb) else { return }
+        if Self.debug { logFrame(atts.first!, sb) }
         stats.captureFrame()
+        // S11a: a pointer-only move re-composites windows with identical pixels: do not encode, send or arm repeats for it.
+        let info = atts.first!
+        let rects = (info[.dirtyRects] as? [Any])?.compactMap { ($0 as? NSValue)?.rectValue ?? ($0 as? CGRect) ?? CGRect(dictionaryRepresentation: $0 as! CFDictionary) }
+        let content = (info[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+        let scale = (content?.width ?? 0) > 0 ? Double(CVPixelBufferGetWidth(pb)) / Double(content!.width) : 1
+        let unchanged = !encoder.keyframePending && !frameChanged(pb, since: lastBuffer, dirtyRects: rects, scale: scale)
+        if Self.debug { print("[capture-debug] -> \(unchanged ? "skipped (pixels identical)" : "encoded") \(lastBuffer.map { lumaDiffStats(pb, $0) }.map { "diffpx=\($0.count) maxdelta=\($0.maxDelta)" } ?? "")") }
+        if unchanged {
+            stats.skippedFrame()
+            return
+        }
         lastBuffer = pb
         lastEncode = Date()
         encoder.encode(pb, pts: CMSampleBufferGetPresentationTimeStamp(sb))
+    }
+
+    /// TD_CAPTURE_DEBUG=1 (diagnostics, S11a): per complete frame, the dirty rects (count / area %), contentRect and displayTime.
+    private static let debug = ProcessInfo.processInfo.environment["TD_CAPTURE_DEBUG"] != nil
+    private func logFrame(_ info: [SCStreamFrameInfo: Any], _ sb: CMSampleBuffer) {
+        let rects = (info[.dirtyRects] as? [Any])?.compactMap { ($0 as? NSValue)?.rectValue ?? ($0 as? CGRect) ?? CGRect(dictionaryRepresentation: $0 as! CFDictionary) } ?? []
+        let area = rects.reduce(0.0) { $0 + Double($1.width * $1.height) }
+        let content = (info[.contentRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+        let t = (info[.displayTime] as? UInt64) ?? 0
+        print("[capture-debug] rects " + rects.prefix(4).map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: " | "))
+        print(String(format: "[capture-debug] dirtyRects=%d area=%.3f%% contentRect=%@ displayTime=%llu pts=%.4f",
+                     rects.count, area / Double(CVPixelBufferGetWidth(CMSampleBufferGetImageBuffer(sb)!) * CVPixelBufferGetHeight(CMSampleBufferGetImageBuffer(sb)!)) * 100,
+                     content.map { "\($0)" } ?? "nil", t, CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))))
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) { onFailure?(error) }

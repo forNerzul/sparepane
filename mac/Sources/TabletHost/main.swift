@@ -46,8 +46,10 @@ do { try server.start() } catch { fail("error: \(error.localizedDescription)") }
 print("[host] listening on 127.0.0.1:\(port)")
 stats.start { server.hasClient }
 // T9/S10: the pointer is drawn by the tablet, from position/image packets.
-let cursorTracker = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server, stats: stats)
-cursorTracker.start()
+let cursorTracker = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server)
+cursorTracker.prime()
+server.onConnect = { cursorTracker.wake() }   // S11b: the pointer is only polled while a client is connected
+if server.hasClient { cursorTracker.wake() }   // a client that connected before the callback was set
 
 /// Exits after the injector exists: release any held mouse button first (never leave it stuck down).
 func failReleasingInput(_ msg: String) -> Never {

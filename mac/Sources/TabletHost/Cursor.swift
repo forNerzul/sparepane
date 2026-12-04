@@ -60,56 +60,117 @@ func renderCursor(_ c: NSCursor) -> CursorImage? {
     return CursorImage(width: w, height: h, hotX: hx, hotY: hy, rgba: bytes)
 }
 
+/// Orders what the tablet sees when the pointer enters the virtual display (S11c): the cursor image must be
+/// published before the first visible position. Pure state machine, confined to one queue by its owner.
+struct EnterGate {
+    enum Action: Equatable {
+        case none                      // unchanged: nothing to do
+        case publish(CursorPosition)   // publish this position now
+        case imageThenPublish          // check/publish the cursor image first, then call imageReady()
+        case hold                      // an image check is in flight: the newest position goes out after it
+    }
+    private(set) var last: CursorPosition?
+    private(set) var awaitingImage = false
+    mutating func position(_ p: CursorPosition) -> Action {
+        if p == last { return .none }
+        let wasVisible = last?.visible == true
+        last = p
+        if awaitingImage { return .hold }   // (the very first position, even hidden, is published: a new client learns the state)
+        if p.visible && !wasVisible { awaitingImage = true; return .imageThenPublish }
+        return .publish(p)
+    }
+    /// The image check finished: the newest position to publish (nil if no check was pending).
+    mutating func imageReady() -> CursorPosition? {
+        guard awaitingImage else { return nil }
+        awaitingImage = false
+        return last
+    }
+    /// No client: forget everything, so a reconnect starts with an image check.
+    mutating func reset() { last = nil; awaitingImage = false }
+}
+
 /// Tracks the Mac pointer (S10) and publishes position changes and cursor image changes to the server.
 /// Position: polled at 240 Hz with CGEventCreate(nil) (no extra permission, unlike an event tap which needs Input
-/// Monitoring). Image: NSCursor.currentSystem, polled at 30 Hz on the main queue only while the pointer is on the
-/// virtual display (and immediately when it enters), compared by content.
+/// Monitoring), ONLY while a client is connected (S11b): `wake()` (client connected) starts the timers and a tick
+/// about once a second stops them when the client is gone; no timer runs while idle. Image: NSCursor.currentSystem,
+/// polled at 30 Hz on the main queue only while the pointer is on the virtual display, compared by content.
+/// Everything position-related lives on `posQueue` (S11d, R3-002); the main queue only sees `onDisplay` (locked).
+/// On entering the display the image is checked on the main queue and published BEFORE the first visible
+/// position (S11c, EnterGate).
 final class CursorTracker {
     private let displayID: CGDirectDisplayID
     private let streamWidth: Int, streamHeight: Int
     private let server: Server
-    private let stats: Stats
     private let posQueue = DispatchQueue(label: "td.cursor.pos", qos: .userInteractive)
-    private var posTimer: DispatchSourceTimer?
-    private var imageTimer: DispatchSourceTimer?
-    private var last: CursorPosition?        // posQueue only
-    private var lastImage: CursorImage?      // main queue only
-    private var warnedFallback = false       // main queue only
+    private static let hz = 240
+    private var posTimer: DispatchSourceTimer?     // posQueue only
+    private var imageTimer: DispatchSourceTimer?   // posQueue only
+    private var gate = EnterGate()                 // posQueue only
+    private var ticks = 0                          // posQueue only
+    private let flagLock = NSLock()
+    private var onDisplayFlag = false              // written on posQueue, read on main: guarded by flagLock
+    private var lastImage: CursorImage?            // main queue only
+    private var warnedFallback = false             // main queue only
 
-    init(displayID: CGDirectDisplayID, streamWidth: Int, streamHeight: Int, server: Server, stats: Stats) {
+    init(displayID: CGDirectDisplayID, streamWidth: Int, streamHeight: Int, server: Server) {
         self.displayID = displayID; self.streamWidth = streamWidth; self.streamHeight = streamHeight
-        self.server = server; self.stats = stats
+        self.server = server
     }
 
-    func start() {
-        DispatchQueue.main.async { [self] in checkImage() }   // so a client that connects first gets an image
-        let p = DispatchSource.makeTimerSource(flags: .strict, queue: posQueue)
-        p.schedule(deadline: .now(), repeating: .nanoseconds(4_166_667), leeway: .nanoseconds(0))
-        p.setEventHandler { [weak self] in self?.pollPosition() }
-        p.resume(); posTimer = p
-        let i = DispatchSource.makeTimerSource(queue: .main)
-        i.schedule(deadline: .now(), repeating: 1.0 / 30)
-        i.setEventHandler { [weak self] in
-            guard let self, self.last?.visible == true else { return }
-            self.checkImage()
+    private var onDisplay: Bool {
+        get { flagLock.lock(); defer { flagLock.unlock() }; return onDisplayFlag }
+        set { flagLock.lock(); onDisplayFlag = newValue; flagLock.unlock() }
+    }
+
+    /// Once at startup (main queue): renders the current cursor so that the very first client gets an image right after the hello.
+    func prime() { DispatchQueue.main.async { [self] in checkImage() } }
+
+    /// A client connected (any thread): start polling if it is not running.
+    func wake() {
+        posQueue.async { [self] in
+            guard posTimer == nil else { return }
+            gate.reset(); ticks = 0
+            let p = DispatchSource.makeTimerSource(queue: posQueue)   // not .strict: let the system coalesce a little
+            p.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / Self.hz), leeway: .milliseconds(1))
+            p.setEventHandler { [weak self] in self?.tick() }
+            p.resume(); posTimer = p
+            let i = DispatchSource.makeTimerSource(queue: .main)
+            i.schedule(deadline: .now(), repeating: 1.0 / 30, leeway: .milliseconds(10))
+            i.setEventHandler { [weak self] in
+                guard let self, self.onDisplay else { return }
+                self.checkImage()
+            }
+            i.resume(); imageTimer = i
         }
-        i.resume(); imageTimer = i
     }
 
-    func stop() { posTimer?.cancel(); imageTimer?.cancel() }
+    func stop() { posQueue.async { [self] in idle() } }
 
-    private func pollPosition() {
+    private func idle() {   // posQueue
+        posTimer?.cancel(); posTimer = nil
+        imageTimer?.cancel(); imageTimer = nil
+        onDisplay = false
+    }
+
+    private func tick() {   // posQueue
+        ticks += 1
+        if ticks % Self.hz == 0 && !server.hasClient { idle(); return }   // checked ~1/s so the 240 Hz path stays lock-free
         guard let loc = CGEvent(source: nil)?.location else { return }
         let pos = cursorPosition(global: loc, bounds: CGDisplayBounds(displayID), streamWidth: streamWidth, streamHeight: streamHeight)
-        guard pos != last else { return }
-        let entered = pos.visible && last?.visible != true
-        last = pos
-        if entered { DispatchQueue.main.async { [self] in checkImage() } }   // image first, then the position that shows it
-        server.publish(cursor: pos)
-        stats.cursorPacket()
+        switch gate.position(pos) {
+        case .none: break
+        case .hold: onDisplay = pos.visible
+        case .publish(let p): onDisplay = p.visible; server.publish(cursor: p)
+        case .imageThenPublish:
+            onDisplay = true
+            DispatchQueue.main.async { [self] in
+                checkImage()   // publishes the image (if it changed) before we get to publish the position
+                posQueue.async { [self] in if let p = gate.imageReady() { onDisplay = p.visible; server.publish(cursor: p) } }
+            }
+        }
     }
 
-    private func checkImage() {
+    private func checkImage() {   // main queue
         let img: CursorImage
         if let cur = NSCursor.currentSystem, let r = renderCursor(cur) { img = r }
         else {

@@ -223,6 +223,52 @@ func runSelfTest() -> Never {
     var rp0 = RepeatPlanner(count: 0, keyCount: 8)
     rp0.realFrame(key: true)
     chkB("repeat: count 0 disables", rp0.armed || rp0.timerFired(), false)
+    // S11a: unchanged-frame detection on NV12 buffers.
+    func nv12(_ w: Int, _ h: Int, y: UInt8 = 50, c: UInt8 = 128) -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddressOfPlane(pb!, 0), Int32(y), CVPixelBufferGetBytesPerRowOfPlane(pb!, 0) * h)
+        memset(CVPixelBufferGetBaseAddressOfPlane(pb!, 1), Int32(c), CVPixelBufferGetBytesPerRowOfPlane(pb!, 1) * h / 2)
+        CVPixelBufferUnlockBaseAddress(pb!, [])
+        return pb!
+    }
+    func poke(_ pb: CVPixelBuffer, plane: Int, x: Int, y: Int, _ v: UInt8) {
+        CVPixelBufferLockBaseAddress(pb, [])
+        CVPixelBufferGetBaseAddressOfPlane(pb, plane)!.assumingMemoryBound(to: UInt8.self)[y * CVPixelBufferGetBytesPerRowOfPlane(pb, plane) + x] = v
+        CVPixelBufferUnlockBaseAddress(pb, [])
+    }
+    let fa0 = nv12(64, 48), fb0 = nv12(64, 48)
+    let win = [CGRect(x: 8, y: 8, width: 32, height: 16)]
+    chkB("frame: identical image with dirty rects is unchanged", frameChanged(fb0, since: fa0, dirtyRects: win), false)
+    chkB("frame: identical image without dirty rects is unchanged", frameChanged(fb0, since: fa0, dirtyRects: nil), false)
+    chkB("frame: identical image with an empty rect list is unchanged", frameChanged(fb0, since: fa0, dirtyRects: []), false)
+    chkB("frame: first frame (no previous) is a change", frameChanged(fb0, since: nil, dirtyRects: win), true)
+    chkB("frame: different size is a change", frameChanged(nv12(32, 32), since: fa0, dirtyRects: nil), true)
+    let fc0 = nv12(64, 48); poke(fc0, plane: 0, x: 20, y: 12, 200)
+    chkB("frame: a luma change inside the dirty rect is a change", frameChanged(fc0, since: fa0, dirtyRects: win), true)
+    chkB("frame: ...also with no rects (whole frame compared)", frameChanged(fc0, since: fa0, dirtyRects: nil), true)
+    let fd0 = nv12(64, 48); poke(fd0, plane: 0, x: 60, y: 40, 200)
+    chkB("frame: a change outside the dirty rects is ignored (rects are authoritative)", frameChanged(fd0, since: fa0, dirtyRects: win), false)
+    let fe0 = nv12(64, 48); poke(fe0, plane: 1, x: 20, y: 6, 7)
+    chkB("frame: a chroma change inside the dirty rect is a change", frameChanged(fe0, since: fa0, dirtyRects: win), true)
+    let ff0 = nv12(64, 48); poke(ff0, plane: 0, x: 39, y: 23, 200)
+    chkB("frame: change on the last pixel of the dirty rect is a change", frameChanged(ff0, since: fa0, dirtyRects: win), true)
+    let fg0 = nv12(64, 48); poke(fg0, plane: 0, x: 40, y: 24, 200)
+    chkB("frame: change just past the rect is ignored", frameChanged(fg0, since: fa0, dirtyRects: win), false)
+    chkB("frame: rects scaled by the content scale", frameChanged(fc0, since: fa0, dirtyRects: [CGRect(x: 4, y: 4, width: 16, height: 8)], scale: 2), true)
+    chkB("frame: rect beyond the buffer is clamped, not a crash", frameChanged(fc0, since: fa0, dirtyRects: [CGRect(x: 10, y: 10, width: 500, height: 500)]), true)
+    let fh0 = nv12(64, 48); poke(fh0, plane: 0, x: 20, y: 12, 52)
+    chkB("frame: a +2 luma difference (compositing noise) is unchanged", frameChanged(fh0, since: fa0, dirtyRects: win), false)
+    let fi0 = nv12(64, 48); poke(fi0, plane: 0, x: 20, y: 12, 53)
+    chkB("frame: a +3 luma difference is a change", frameChanged(fi0, since: fa0, dirtyRects: win), true)
+    let fj0 = nv12(64, 48); poke(fj0, plane: 0, x: 20, y: 12, 47)
+    chkB("frame: a -3 luma difference is a change", frameChanged(fj0, since: fa0, dirtyRects: win), true)
+    let fk0 = nv12(64, 48); poke(fk0, plane: 1, x: 20, y: 6, 131)
+    chkB("frame: a +3 chroma difference is a change", frameChanged(fk0, since: fa0, dirtyRects: win), true)
+    let fl0 = nv12(64, 48); poke(fl0, plane: 1, x: 20, y: 6, 130)
+    chkB("frame: a +2 chroma difference is unchanged", frameChanged(fl0, since: fa0, dirtyRects: win), false)
+    chkB("frame: tolerance 0 is exact", frameChanged(fh0, since: fa0, dirtyRects: win, tolerance: 0), true)
     // S10: local pointer. Position mapping, visibility, packet encoding.
     let cb = CGRect(x: 1440, y: -200, width: 1280, height: 800)
     func cp(_ x: Double, _ y: Double, _ bounds: CGRect = cb, _ sw: Int = 1280, _ sh: Int = 800) -> String {
@@ -252,13 +298,40 @@ func runSelfTest() -> Never {
     chkB("cursor: fallback arrow is a well-formed image with an opaque tip at the hotspot",
          fa.width > 0 && fa.height > 0 && fa.rgba.count == fa.width * fa.height * 4 && (0..<fa.width).contains(fa.hotX) && (0..<fa.height).contains(fa.hotY)
          && fa.rgba[(fa.hotY * fa.width + fa.hotX) * 4 + 3] == 255, true)
-    if let cur = NSCursor.currentSystem, let arrow = renderCursor(cur) {
-        let a = arrow.rgba
+    // S11c: image before the first visible position.
+    func P(_ x: UInt16, _ y: UInt16) -> CursorPosition { CursorPosition(visible: true, x: x, y: y) }
+    let hiddenPos = CursorPosition(visible: false, x: 0, y: 0)
+    var eg = EnterGate()
+    chk2("enter: the first position, even hidden, is published (a new client learns the state)", "\(eg.position(hiddenPos))", "\(EnterGate.Action.publish(hiddenPos))")
+    chk2("enter: hidden -> hidden is unchanged", "\(eg.position(hiddenPos))", "\(EnterGate.Action.none)")
+    chk2("enter: first visible position needs the image first", "\(eg.position(P(5, 6)))", "\(EnterGate.Action.imageThenPublish)")
+    chk2("enter: positions while the image is pending are held", "\(eg.position(P(7, 8)))", "\(EnterGate.Action.hold)")
+    chk2("enter: ...and the newest one goes out after the image", "\(String(describing: eg.imageReady()))", "\(String(describing: Optional(P(7, 8))))")
+    chk2("enter: after the image, moves publish immediately", "\(eg.position(P(9, 9)))", "\(EnterGate.Action.publish(P(9, 9)))")
+    chk2("enter: same position again is unchanged", "\(eg.position(P(9, 9)))", "\(EnterGate.Action.none)")
+    chk2("enter: leaving publishes the hidden position", "\(eg.position(hiddenPos))", "\(EnterGate.Action.publish(hiddenPos))")
+    chk2("enter: re-entering needs the image check again", "\(eg.position(P(1, 1)))", "\(EnterGate.Action.imageThenPublish)")
+    _ = eg.position(hiddenPos)   // left while the check was in flight
+    chk2("enter: leaving during the check publishes hidden after the image", "\(String(describing: eg.imageReady()))", "\(String(describing: Optional(hiddenPos)))")
+    chk2("enter: nothing pending afterwards", "\(String(describing: eg.imageReady()))", "nil")
+    eg.reset()
+    chk2("enter: reset (client gone) forgets the state", "\(eg.position(P(1, 1)))", "\(EnterGate.Action.imageThenPublish)")
+    // S11d: the render test uses a fixed cursor, so it never depends on the system cursor being readable.
+    let tw = 6, th = 4
+    let timg = NSImage(size: NSSize(width: tw, height: th), flipped: false) { r in
+        NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).setFill(); r.fill(); return true
+    }
+    if let rc = renderCursor(NSCursor(image: timg, hotSpot: NSPoint(x: 2, y: 1))) {
+        let a = rc.rgba
         let premult = stride(from: 0, to: a.count, by: 4).allSatisfy { a[$0] <= a[$0 + 3] && a[$0 + 1] <= a[$0 + 3] && a[$0 + 2] <= a[$0 + 3] }
-        chkB("cursor: current system cursor renders to premultiplied RGBA with a hotspot inside",
-             arrow.width > 0 && a.count == arrow.width * arrow.height * 4 && premult && stride(from: 3, to: a.count, by: 4).contains { a[$0] == 255 }
-             && (0..<arrow.width).contains(arrow.hotX) && (0..<arrow.height).contains(arrow.hotY), true)
-    } else { print("SKIP cursor: current system cursor not readable here (the host falls back to the built-in arrow)") }
+        chkB("cursor: fixed cursor renders 6x4 premultiplied RGBA with the hotspot",
+             rc.width == tw && rc.height == th && a.count == tw * th * 4 && premult && rc.hotX == 2 && rc.hotY == 1, true)
+        chkB("cursor: fixed cursor pixels are opaque red", stride(from: 0, to: a.count, by: 4).allSatisfy { a[$0] == 255 && a[$0 + 1] == 0 && a[$0 + 2] == 0 && a[$0 + 3] == 255 }, true)
+    } else { chkB("cursor: fixed cursor renders (renderCursor returned nil in a bare process)", false, true) }
+    chkB("cursor: oversized cursor is refused", renderCursor(NSCursor(image: NSImage(size: NSSize(width: Proto.maxCursorEdge + 1, height: 4)), hotSpot: .zero)) == nil, true)
+    if let cur = NSCursor.currentSystem, let arrow = renderCursor(cur) {   // informational: depends on the session
+        print("INFO cursor: current system cursor renders \(arrow.width)x\(arrow.height) hotspot \(arrow.hotX),\(arrow.hotY)")
+    } else { print("INFO cursor: current system cursor not readable here (the host falls back to the built-in arrow); the fixed-cursor checks above still ran") }
     print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

@@ -14,6 +14,8 @@ final class Server {
     var onTouch: ((TouchEvent) -> Void)?
     /// Called when the active client goes away or is replaced (T3 releases any held mouse button).
     var onDisconnect: (() -> Void)?
+    /// Called after a client is authenticated and became the current one (starts the cursor tracker, S11b).
+    var onConnect: (() -> Void)?
 
     private final class Conn {
         let fd: Int32
@@ -147,6 +149,7 @@ final class Server {
         lock.unlock()
         if old != nil { onDisconnect?() }
         print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
+        onConnect?()
         onKeyframeRequest?()
 
         var type = [UInt8](repeating: 0, count: 1)
@@ -196,7 +199,7 @@ final class Server {
             // Image before position (S10); a position that was overwritten while this job waited is never sent.
             var ok = true
             if let img { ok = writeAll(conn.fd, img) }
-            if ok, let pos { ok = writeAll(conn.fd, pos) }
+            if ok, let pos { ok = writeAll(conn.fd, pos); if ok { stats.cursorPacket() } }   // S11d (R4-003): count what was written
             if !ok { drop(conn) }
             release(conn)
         }
