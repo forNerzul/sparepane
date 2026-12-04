@@ -1,11 +1,12 @@
 import Foundation
 import Darwin
 
-/// Loopback-only TCP server (S3, S5). One client at a time; a new connection replaces the old one.
+/// Loopback-only TCP server (S3, S5). One client at a time; a new *authenticated* connection replaces the old one.
 final class Server {
     let port: UInt16
     let streamWidth: UInt16, streamHeight: UInt16
     let stats: Stats
+    private let token: [UInt8]
 
     /// Called when the client asks for (or connects and needs) a keyframe.
     var onKeyframeRequest: (() -> Void)?
@@ -19,6 +20,7 @@ final class Server {
         var sentConfig: Data?
         var gotKeyframe = false
         var inFlight = 0          // packets queued/being written
+        var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
         init(fd: Int32) { self.fd = fd }
     }
 
@@ -30,8 +32,8 @@ final class Server {
 
     var hasClient: Bool { lock.lock(); defer { lock.unlock() }; return current != nil }
 
-    init(port: UInt16, width: UInt16, height: UInt16, stats: Stats) {
-        self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
+    init(port: UInt16, width: UInt16, height: UInt16, token: [UInt8], stats: Stats) {
+        self.token = token; self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
     }
 
     func start() throws {
@@ -71,20 +73,63 @@ final class Server {
         }
     }
 
-    private func serve(_ conn: Conn) {
-        var hello = [UInt8](repeating: 0, count: Proto.helloSize)
-        guard readFully(conn.fd, &hello, Proto.helloSize), let (w, h) = Proto.parseHello(hello) else {
-            print("[server] invalid hello, dropping connection"); close(conn.fd); return
+    private static let helloTimeout: TimeInterval = 3
+    private static let maxPendingHellos = 8
+    private var pending: [Conn] = []   // unauthenticated connections, oldest first; guarded by lock
+
+    /// Drops one reference; closes the fd exactly once, when the reader and every queued send are finished.
+    /// Until then the fd number stays reserved, so it cannot be reused by a later connection.
+    private func release(_ conn: Conn) {
+        lock.lock(); conn.refs -= 1; let last = conn.refs == 0; lock.unlock()
+        if last { close(conn.fd) }
+    }
+
+    /// Reads and verifies the v2 hello with a hard overall deadline. Returns nil (after logging a reason that
+    /// never includes the token) on any failure; touches no shared state, so a bad peer cannot disturb the current client.
+    private func authenticate(_ fd: Int32) -> (UInt16, UInt16)? {
+        let deadline = Date().addingTimeInterval(Server.helloTimeout)
+        var head = [UInt8](repeating: 0, count: Proto.clientHelloHeadSize)
+        guard readFully(fd, &head, head.count, deadline: deadline) else { print("[server] rejected: hello not received in time"); return nil }
+        switch Proto.parseClientHelloHead(head) {
+        case .failure(let e): print("[server] rejected: \(e.rawValue)"); return nil
+        case .success(let (w, h, n)):
+            var given = [UInt8](repeating: 0, count: n)
+            guard readFully(fd, &given, n, deadline: deadline) else { print("[server] rejected: token not received in time"); return nil }
+            guard Proto.tokenMatches(given, expected: token) else { print("[server] rejected: wrong token"); return nil }
+            return (w, h)
         }
-        // Replace any existing client.
+    }
+
+    private func serve(_ conn: Conn) {
+        defer { release(conn) }
+        // At the cap, evict the OLDEST pending connection (shutdown only; its own reader closes it), so silent
+        // peers can never lock out a fresh reconnect.
+        lock.lock()
+        var evicted: Conn?
+        if pending.count >= Server.maxPendingHellos { evicted = pending.removeFirst() }
+        pending.append(conn)
+        lock.unlock()
+        if let evicted { print("[server] too many pending connections: evicting the oldest"); shutdown(evicted.fd, SHUT_RDWR) }
+        let result = authenticate(conn.fd)
+        lock.lock()
+        let stillPending = pending.firstIndex { $0 === conn }.map { pending.remove(at: $0) } != nil
+        lock.unlock()
+        guard stillPending, let (w, h) = result else { return }
+
+        // Authenticated: replace any existing client. The swap happens under the lock; onDisconnect (release of any
+        // held button) is called only AFTER the swap. Touches are dispatched under the same lock after an isCurrent
+        // check (see below), so every touch the old client got accepted was enqueued to the injector before the
+        // swap, and the release enqueued here is ordered after all of them: no stale event can follow the release.
         lock.lock()
         let old = current
         current = conn
+        conn.refs += 1   // for the queued hello below
         lock.unlock()
-        if let old { shutdown(old.fd, SHUT_RDWR); close(old.fd); onDisconnect?() }
+        if let old { shutdown(old.fd, SHUT_RDWR); onDisconnect?() }
         print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
         sendQueue.async { [self] in
             if !writeAll(conn.fd, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
+            release(conn)
         }
         onKeyframeRequest?()
 
@@ -95,9 +140,15 @@ final class Server {
                 var b = [UInt8](repeating: 0, count: 7)   // action, index, count, x(2), y(2)
                 guard readFully(conn.fd, &b, 7) else { drop(conn); return }
                 // A replaced connection may still be draining its socket: only the current client drives input.
-                if let action = TouchEvent.Action(rawValue: b[0]), isCurrent(conn) {
-                    onTouch?(TouchEvent(action: action, pointerIndex: b[1], pointerCount: b[2],
-                                        x: UInt16(b[3]) << 8 | UInt16(b[4]), y: UInt16(b[5]) << 8 | UInt16(b[6])))
+                // The check and the dispatch are one critical section w.r.t. replacement (which swaps `current`
+                // under this same lock). onTouch only enqueues to the injector's serial queue, so holding the lock is cheap.
+                if let action = TouchEvent.Action(rawValue: b[0]) {
+                    lock.lock()
+                    if current === conn {
+                        onTouch?(TouchEvent(action: action, pointerIndex: b[1], pointerCount: b[2],
+                                            x: UInt16(b[3]) << 8 | UInt16(b[4]), y: UInt16(b[5]) << 8 | UInt16(b[6])))
+                    }
+                    lock.unlock()
                 }
             case Proto.typeRequestKeyframe:
                 onKeyframeRequest?()
@@ -108,17 +159,12 @@ final class Server {
         drop(conn)
     }
 
-    private func isCurrent(_ conn: Conn) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return current === conn
-    }
-
     private func drop(_ conn: Conn) {
         lock.lock()
         let wasCurrent = current === conn
         if wasCurrent { current = nil }
         lock.unlock()
-        if wasCurrent { print("[server] client disconnected"); shutdown(conn.fd, SHUT_RDWR); close(conn.fd); onDisconnect?() }
+        if wasCurrent { print("[server] client disconnected"); shutdown(conn.fd, SHUT_RDWR); onDisconnect?() }
     }
 
     func publish(config: Data) {
@@ -138,6 +184,7 @@ final class Server {
         }
         if isKey { conn.gotKeyframe = true }
         conn.inFlight += 1
+        conn.refs += 1   // held by the queued send below
         lock.unlock()
         let packet = Proto.packet(type: Proto.typeFrame, flags: isKey ? Proto.flagKeyframe : 0, ptsMicros: pts, payload: frame)
         let enqueued = DispatchTime.now()
@@ -149,6 +196,7 @@ final class Server {
             if ok {
                 stats.sentFrame(encodedToSentMs: Double(DispatchTime.now().uptimeNanoseconds - enqueued.uptimeNanoseconds) / 1e6)
             } else { drop(conn) }
+            release(conn)
         }
     }
 
@@ -165,9 +213,18 @@ final class Server {
         }
     }
 
-    private func readFully(_ fd: Int32, _ buf: inout [UInt8], _ count: Int) -> Bool {
+    /// Reads exactly `count` bytes. With a deadline, each wait is bounded by the time left (poll), so a peer
+    /// that drips bytes cannot extend the hello phase.
+    private func readFully(_ fd: Int32, _ buf: inout [UInt8], _ count: Int, deadline: Date? = nil) -> Bool {
         var off = 0
         while off < count {
+            if let deadline {
+                let ms = Int32(max(0, min(deadline.timeIntervalSinceNow * 1000, 10_000)))
+                var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let r = poll(&p, 1, ms)
+                if r < 0 && errno == EINTR { continue }
+                if r <= 0 { return false }
+            }
             let n = buf.withUnsafeMutableBytes { recv(fd, $0.baseAddress! + off, count - off, 0) }
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { return false }

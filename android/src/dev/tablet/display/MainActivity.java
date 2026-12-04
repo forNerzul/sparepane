@@ -1,6 +1,8 @@
 package dev.tablet.display;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
@@ -46,10 +48,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int panelH = Math.min(dm.widthPixels, dm.heightPixels);
 
         client = new StreamClient(panelW, panelH, this);
+        applyToken(getIntent());
         decoder = new VideoDecoder(client);
         client.setDecoder(decoder);
         decoder.setFirstFrameCallback(() -> runOnUiThread(() -> setStreaming(true)));
         surfaceView.getHolder().addCallback(this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyToken(intent);
+    }
+
+    /** Takes the `token` extra (from `am start --es token ...`), keeps the latest in private prefs (S3). */
+    private void applyToken(Intent intent) {
+        SharedPreferences prefs = getSharedPreferences("td", MODE_PRIVATE);
+        String t = intent == null ? null : intent.getStringExtra("token");
+        if (t != null && !t.isEmpty()) prefs.edit().putString("token", t).apply();
+        else t = prefs.getString("token", null);
+        client.setToken(t);
+        updateStatusText();
+    }
+
+    private void updateStatusText() {
+        status.setText(client.hasToken() ? "Waiting for Mac…" : "Waiting for Mac… (start with run.sh)");
     }
 
     @Override

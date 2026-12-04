@@ -3,8 +3,7 @@ import Foundation
 /// Wire protocol (S5). All integers big-endian.
 enum Proto {
     static let magic: [UInt8] = Array("TDSP".utf8)
-    static let version: UInt16 = 1
-    static let helloSize = 10
+    static let version: UInt16 = 2
 
     static let typeConfig: UInt8 = 1
     static let typeFrame: UInt8 = 2
@@ -18,12 +17,30 @@ enum Proto {
         return d
     }
 
-    /// Parses a hello; returns (width, height) or nil if invalid.
-    static func parseHello(_ b: [UInt8]) -> (UInt16, UInt16)? {
-        guard b.count == helloSize, Array(b[0..<4]) == magic else { return nil }
-        let ver = UInt16(b[4]) << 8 | UInt16(b[5])
-        guard ver == version else { return nil }
-        return (UInt16(b[6]) << 8 | UInt16(b[7]), UInt16(b[8]) << 8 | UInt16(b[9]))
+    /// Fixed part of the client hello: magic, u16 version, u16 width, u16 height, u8 token length.
+    static let clientHelloHeadSize = 11
+    static let maxTokenLength = 64
+
+    enum HelloError: String, Error { case badMagic = "bad magic", badVersion = "unsupported version", badTokenLength = "bad token length" }
+
+    /// Parses the fixed part of the client hello (S5); returns (width, height, tokenLength) or the rejection reason.
+    static func parseClientHelloHead(_ b: [UInt8]) -> Result<(UInt16, UInt16, Int), HelloError> {
+        guard b.count == clientHelloHeadSize, Array(b[0..<4]) == magic else { return .failure(.badMagic) }
+        guard (UInt16(b[4]) << 8 | UInt16(b[5])) == version else { return .failure(.badVersion) }
+        let n = Int(b[10])
+        guard n >= 1, n <= maxTokenLength else { return .failure(.badTokenLength) }
+        return .success((UInt16(b[6]) << 8 | UInt16(b[7]), UInt16(b[8]) << 8 | UInt16(b[9]), n))
+    }
+
+    /// Constant-time token comparison: always touches `maxTokenLength` bytes, folds the length difference in.
+    static func tokenMatches(_ given: [UInt8], expected: [UInt8]) -> Bool {
+        var diff = given.count ^ expected.count
+        for i in 0..<maxTokenLength {
+            let g: UInt8 = i < given.count ? given[i] : 0
+            let e: UInt8 = i < expected.count ? expected[i] : 0
+            diff |= Int(g ^ e)
+        }
+        return diff == 0
     }
 
     static func packet(type: UInt8, flags: UInt8, ptsMicros: UInt64, payload: Data) -> Data {

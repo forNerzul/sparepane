@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /** TCP client for the TDSP protocol (S5). Connects to 127.0.0.1:7070 and retries every second. */
@@ -30,6 +31,7 @@ public class StreamClient {
     private volatile Socket socket;
     private volatile LinkedBlockingQueue<byte[]> outQueue; // null when not connected
     private volatile int streamW, streamH;
+    private volatile byte[] token; // UTF-8, 1..64 bytes; null = do not connect
 
     public StreamClient(int panelW, int panelH, Listener listener) {
         this.panelW = panelW;
@@ -40,6 +42,17 @@ public class StreamClient {
     public void setDecoder(VideoDecoder d) {
         decoder = d;
     }
+
+    /** Sets the session token (S3/S5). Null/empty/over 64 bytes means "no token": the client does not connect. */
+    public void setToken(String t) {
+        byte[] b = t == null ? null : t.getBytes(StandardCharsets.UTF_8);
+        if (b != null && (b.length < 1 || b.length > 64)) b = null;
+        byte[] old = token;
+        token = b;
+        if (!java.util.Arrays.equals(old, b)) closeSocket(); // reconnect with the new token
+    }
+
+    public boolean hasToken() { return token != null; }
 
     public int getStreamWidth() { return streamW; }
     public int getStreamHeight() { return streamH; }
@@ -84,7 +97,7 @@ public class StreamClient {
     private void run() {
         while (running) {
             try {
-                session();
+                if (token != null) session();
             } catch (IOException e) {
                 Log.i(TAG, "connection: " + e.getMessage());
             }
@@ -112,11 +125,15 @@ public class StreamClient {
             OutputStream out = s.getOutputStream();
             DataInputStream in = new DataInputStream(s.getInputStream());
 
-            byte[] hello = new byte[10];
+            byte[] tok = token;
+            if (tok == null) throw new IOException("no token");
+            byte[] hello = new byte[11 + tok.length];
             hello[0] = 'T'; hello[1] = 'D'; hello[2] = 'S'; hello[3] = 'P';
-            hello[4] = 0; hello[5] = 1;
+            hello[4] = 0; hello[5] = 2;
             hello[6] = (byte) (panelW >> 8); hello[7] = (byte) panelW;
             hello[8] = (byte) (panelH >> 8); hello[9] = (byte) panelH;
+            hello[10] = (byte) tok.length;
+            System.arraycopy(tok, 0, hello, 11, tok.length);
             out.write(hello);
             out.flush();
 
@@ -126,7 +143,7 @@ public class StreamClient {
                 throw new IOException("bad host hello magic");
             }
             int version = ((host[4] & 0xff) << 8) | (host[5] & 0xff);
-            if (version != 1) throw new IOException("unsupported version " + version);
+            if (version != 2) throw new IOException("unsupported version " + version);
             streamW = ((host[6] & 0xff) << 8) | (host[7] & 0xff);
             streamH = ((host[8] & 0xff) << 8) | (host[9] & 0xff);
             Log.i(TAG, "host hello: stream " + streamW + "x" + streamH + ", panel " + panelW + "x" + panelH);
