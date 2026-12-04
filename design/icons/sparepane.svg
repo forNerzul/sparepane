@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#3B4A8C"/><stop offset="1" stop-color="#171C3F"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1D2552"/><stop offset="1" stop-color="#0F1330"/>
+    </linearGradient>
+    <linearGradient id="tablet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5CF0CF"/><stop offset="1" stop-color="#2AA7E8"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#plate)"/>
+  <!-- Sparepane mark: Mac screen + smaller extra screen beside it. 1024 space, centred on 512,512 -->
+  <g id="mark">
+    <rect x="355" y="640" width="120" height="44" fill="#F2F5FF" opacity="1"/>
+    <rect x="290" y="676" width="250" height="28" rx="14" fill="#F2F5FF" opacity="1"/>
+    <rect x="180" y="320" width="470" height="330" rx="44" fill="#F2F5FF"/>
+    <rect x="212" y="352" width="406" height="266" rx="18" fill="url(#screen)"/>
+    <rect x="610" y="390" width="230" height="314" rx="40" fill="url(#tablet)" stroke="#232C5F" stroke-width="16"/>
+    <circle cx="725" cy="672" r="9" fill="#232C5F" opacity=".55"/>
+  </g>
+</svg>
