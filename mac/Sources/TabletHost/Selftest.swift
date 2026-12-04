@@ -196,6 +196,30 @@ func runSelfTest() -> Never {
     chk2("hello: bad magic", hello(head(magic: "XDSP", len: 32)), "err bad magic")
     chk2("hello: short head", hello(Array(head(len: 32).dropLast())), "err bad magic")
     chk2("hello: long head", hello(head(len: 32) + [0]), "err bad magic")
+    // S9: trailing access unit delimiter
+    chk2("aud: delimiter bytes", H264.accessUnitDelimiter.map { String($0) }.joined(separator: ","), "0,0,0,1,9,240")
+    // S9: static-screen flush planner
+    var rp = RepeatPlanner(count: 2)
+    chkB("repeat: idle before any frame", rp.timerFired(), false)
+    rp.realFrame()
+    chkB("repeat: armed after real frame", rp.armed, true)
+    chkB("repeat: 1st fire", rp.timerFired(), true)
+    chkB("repeat: still armed after 1st", rp.armed, true)
+    chkB("repeat: 2nd fire", rp.timerFired(), true)
+    chkB("repeat: disarmed after count", rp.armed, false)
+    chkB("repeat: no 3rd fire", rp.timerFired(), false)
+    rp.realFrame(); _ = rp.timerFired(); rp.realFrame()
+    chkB("repeat: new real frame restarts the sequence (2 fires)", rp.timerFired() && rp.timerFired() && !rp.timerFired(), true)
+    var rpk = RepeatPlanner(count: 2, keyCount: 5)
+    rpk.realFrame(key: true)
+    var nk = 0; while rpk.timerFired() { nk += 1 }
+    chkB("repeat: keyframe gets keyCount repeats (5)", nk == 5, true)
+    rpk.realFrame(key: false)
+    nk = 0; while rpk.timerFired() { nk += 1 }
+    chkB("repeat: delta frame gets count repeats (2)", nk == 2, true)
+    var rp0 = RepeatPlanner(count: 0, keyCount: 8)
+    rp0.realFrame(key: true)
+    chkB("repeat: count 0 disables", rp0.armed || rp0.timerFired(), false)
     print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }
