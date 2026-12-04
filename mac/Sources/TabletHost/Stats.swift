@@ -1,0 +1,40 @@
+import Foundation
+
+/// Periodic stats (S7): fps and average per-stage time, printed to stdout every ~2 s.
+final class Stats {
+    private let lock = NSLock()
+    private var captured = 0, encoded = 0, sent = 0, dropped = 0
+    private var captureToEncodedMs = 0.0, encodedToSentMs = 0.0
+    private var timer: DispatchSourceTimer?
+    private var last = Date()
+
+    func start(clientProvider: @escaping () -> Bool) {
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        t.schedule(deadline: .now() + 2, repeating: 2)
+        t.setEventHandler { [weak self] in self?.report(connected: clientProvider()) }
+        t.resume(); timer = t
+    }
+
+    func captureFrame() { lock.lock(); captured += 1; lock.unlock() }
+    func encodedFrame(captureToEncodedMs ms: Double) {
+        lock.lock(); encoded += 1; captureToEncodedMs += ms; lock.unlock()
+    }
+    func sentFrame(encodedToSentMs ms: Double) {
+        lock.lock(); sent += 1; encodedToSentMs += ms; lock.unlock()
+    }
+    func droppedFrame() { lock.lock(); dropped += 1; lock.unlock() }
+
+    private func report(connected: Bool) {
+        lock.lock()
+        let now = Date(), dt = now.timeIntervalSince(last); last = now
+        let c = captured, e = encoded, s = sent, d = dropped
+        let ce = e > 0 ? captureToEncodedMs / Double(e) : 0
+        let es = s > 0 ? encodedToSentMs / Double(s) : 0
+        captured = 0; encoded = 0; sent = 0; dropped = 0; captureToEncodedMs = 0; encodedToSentMs = 0
+        lock.unlock()
+        let f = { (n: Int) in String(format: "%.1f", Double(n) / dt) }
+        print(String(format: "[stats] client=%@ capture=%@ fps encode=%@ fps sent=%@ fps dropped=%d capture->encoded=%.2f ms encoded->sent=%.2f ms",
+                     connected ? "yes" : "no", f(c), f(e), f(s), d, ce, es))
+        fflush(stdout)
+    }
+}
