@@ -3,25 +3,33 @@ package dev.tablet.display;
 import android.util.Log;
 
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 
+import dev.tablet.display.TransportPolicy.Endpoint;
+import dev.tablet.display.TransportPolicy.Kind;
+
 /**
- * Client of the Sparepane protocol v4 (docs/PROTOCOL.md): paired, encrypted channel carrying the v3 packets as AES-GCM
- * records. Connects to 127.0.0.1:7070 (USB through `adb reverse`) and retries every second. Mode 0 (paired) uses the
- * pinned host key; mode 1 (pairing) uses a pending pairing URI, kept in memory only until pairing succeeds or fails.
+ * Client of the Sparepane protocol v4 (docs/PROTOCOL.md): paired, encrypted channel carrying the v3 packets as AES-GCM records,
+ * over USB (127.0.0.1:7070 through `adb reverse`) or Wi-Fi (the paired Mac found by Bonjour/NSD, else the address stored at pairing).
+ * Mode 0 (paired) uses the pinned host key; mode 1 (pairing) uses a pending pairing URI, kept in memory only until pairing succeeds
+ * or fails. Which endpoints to try, and when to leave Wi-Fi for USB, is {@link TransportPolicy}; the pairing/trust bookkeeping is
+ * {@link ClientState}: both are plain Java and covered by android/test.sh. This class is the sockets-and-threads glue.
  */
 public class StreamClient {
     public interface Listener {
         void onDisconnected();
-        /** Pairing/trust state changed (pending, failed, paired, host refusing us); UI thread not guaranteed. */
+        /** Pairing/trust/transport state changed (pending, failed, paired, host refusing us, connected over...); UI thread not guaranteed. */
         void onStatusChanged();
         /** S10: cursor image, RGBA premultiplied, hotspot in pixels. Network thread. */
         void onCursorImage(int width, int height, int hotX, int hotY, byte[] rgba);
@@ -29,8 +37,15 @@ public class StreamClient {
         void onCursorPosition(boolean visible, int x, int y, long recvNs);
     }
 
+    /** Finds the paired Mac on the LAN (Bonjour through NSD). */
+    interface Discovery {
+        /** Endpoints of the advertisements whose fingerprint is that of `hostKey`. */
+        List<Endpoint> lookup(byte[] hostKey);
+        /** Nothing worked: forget what was found and look again. */
+        void refresh();
+    }
+
     private static final String TAG = "TabletDisplay";
-    private static final int PORT = 7070;
     private static final int TYPE_CONFIG = 1;
     private static final int TYPE_VIDEO = 2;
     private static final int TYPE_CURSOR_POSITION = 3;
@@ -38,98 +53,89 @@ public class StreamClient {
     private static final int MAX_CURSOR_EDGE = 256;
     private static final int TYPE_TOUCH = 10;
     private static final int TYPE_REQUEST_KEYFRAME = 11;
-    private static final int REJECTS_BEFORE_HINT = 2;
     private static final int MAX_PAYLOAD = 8 * 1024 * 1024;
     private static final int HANDSHAKE_TIMEOUT_MS = 3000;       // the host's deadline for the whole handshake
-    private static final long PAIRING_VALIDITY_MS = 5 * 60 * 1000L;
+    private static final int USB_CONNECT_MS = 1000;
+    private static final int WIFI_CONNECT_MS = 2000;
+    private static final int USB_PROBE_CONNECT_MS = 300;
+    private static final long DISCOVERY_REFRESH_MS = 15_000;
+
+    private enum Outcome { ENDED, FAILED, PRE_HELLO_EOF }
+
+    /** Connection closed before the host's hello: nobody is serving there (not a refusal). */
+    private static final class PreHelloEof extends IOException {
+        PreHelloEof(String m) { super(m); }
+    }
 
     private final int panelW, panelH;
     private final Listener listener;
     private final PairingStore store;
+    private final ClientState state;
+    private final TransportPolicy policy = new TransportPolicy();
+    private volatile Discovery discovery;
     private volatile VideoDecoder decoder;
     private volatile boolean running;
     private volatile Thread thread;
     private volatile Socket socket;
     private volatile LinkedBlockingQueue<byte[]> outQueue; // plaintext packets; null when not connected
     private volatile int streamW, streamH;
-    private volatile int rejects;          // consecutive refusals of a MODE 0 handshake
-    private final Object lock = new Object();
-    private byte[] lastSecretHash;         // SHA-256 of the latest URI's secret, for the duplicate check only (guarded by lock)
-    private PairingUri sessionUri;         // the URI the current session was started with (guarded by lock)
-    private volatile PairingUri pending;   // in memory only; never persisted or logged
-    private volatile long pendingSinceMs;
-    private volatile String failure;       // why the last pairing attempt failed; null = none
-    private volatile String pairedName;    // pinned host name; null = not paired
+    private volatile String transportLine = "";
+    private final Object lock = new Object();   // guards socket/sessionUri registration against link intake
+    private PairingUri sessionUri;              // the URI the current session was started with (guarded by lock)
+    private long lastDiscoveryRefreshMs;
 
     public StreamClient(int panelW, int panelH, PairingStore store, Listener listener) {
         this.panelW = panelW;
         this.panelH = panelH;
         this.store = store;
         this.listener = listener;
-        PairingStore.Pinned p = store.pinned();
-        pairedName = p == null ? null : p.name;
+        this.state = new ClientState(() -> nowMs(), store.pinned());
     }
+
+    private static long nowMs() { return System.nanoTime() / 1_000_000L; }
 
     public void setDecoder(VideoDecoder d) {
         decoder = d;
     }
 
+    void setDiscovery(Discovery d) {
+        discovery = d;
+    }
+
     /** Takes a validated pairing URI (S4): the next connection is a mode 1 handshake. The secret stays in memory only. */
-    public void setPairingUri(PairingUri uri) {
+    public void setPairingUri(PairingUri uri) { setPairingUri(uri, false); }
+
+    /** @param fromQr the link was scanned by the user (its h/p is tried first); otherwise it came from adb (USB first). */
+    public void setPairingUri(PairingUri uri, boolean fromQr) {
         synchronized (lock) {
             // The same URI delivered twice (e.g. a cold launch while the screen was off, then again): the secret is single
             // use, so the second copy could only fail; keep the attempt in flight (or its result) instead of restarting it.
-            byte[] hash = secretHash(uri);
-            if (lastSecretHash != null && MessageDigest.isEqual(lastSecretHash, hash)) {
-                uri.wipe();
-                return;
-            }
-            lastSecretHash = hash;
-            pending = uri;
-            pendingSinceMs = System.currentTimeMillis();
-            failure = null;
-            rejects = 0;
+            if (!state.offer(uri, fromQr)) return;
             // A session that started before this URI (mode 0) must reconnect in mode 1; one that already took it must not
-            // be cut (session() reads `pending` and registers its socket under the same lock, so the two cannot interleave).
+            // be cut (session() reads the pending link and registers its socket under the same lock, so the two cannot interleave).
             if (socket != null && sessionUri != uri) closeSocket();
         }
         listener.onStatusChanged();
     }
 
-    private static byte[] secretHash(PairingUri uri) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(uri.secret());
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-    }
+    /** A URI arrived but did not validate (or expired before it was taken): nothing is stored; say so. */
+    public void rejectPairingUri() { rejectPairingUri("the pairing link is not valid"); }
 
-    /** Ends a pairing attempt: drops it from `pending` and zeroes the raw secret (only the hash is kept, for the duplicate check). */
-    private void finishPending(PairingUri uri) {
-        if (pending == uri) pending = null;
-        uri.wipe();
-    }
-
-    /** A URI arrived but did not validate: nothing is stored; say so. */
-    public void rejectPairingUri() {
-        failure = "the pairing link is not valid";
+    public void rejectPairingUri(String reason) {
+        state.linkRejected(reason);
         listener.onStatusChanged();
     }
 
-    public boolean isPaired() { return pairedName != null; }
-    public boolean hasPending() { return pending != null; }
+    public boolean isPaired() { return state.isPaired(); }
+    public boolean hasPending() { return state.pending() != null; }
+    /** The pinned Mac (key, name, fallback address), or null when not paired. */
+    public PairingStore.Pinned pinned() { return store.pinned(); }
 
     /** The text for the not-streaming screen. */
-    public String statusText() {
-        String f = failure;
-        PairingUri p = pending;
-        if (p != null) return "Pairing with " + p.name + "…";
-        if (f != null) return "Pairing failed: " + f + ".\nConnect by USB with run.sh or scan a new QR on the Mac.";
-        if (pairedName == null) return "Not paired — connect by USB with run.sh or scan the Mac's QR";
-        return rejects >= REJECTS_BEFORE_HINT
-                ? "Waiting for Mac… (Mac not running, or it no longer trusts this tablet — pair again)"
-                : "Waiting for Mac…";
-    }
+    public String statusText() { return state.statusText(); }
+
+    /** The small second line while not streaming: which transports are being tried / used. */
+    public String transportText() { return transportLine; }
 
     public int getStreamWidth() { return streamW; }
     public int getStreamHeight() { return streamH; }
@@ -171,47 +177,96 @@ public class StreamClient {
         if (q != null) q.offer(packet);
     }
 
+    private void setTransportLine(String s) {
+        if (!s.equals(transportLine)) {
+            transportLine = s;
+            listener.onStatusChanged();
+        }
+    }
+
     private void run() {
         while (running) {
-            try {
-                PairingUri p = pending;
-                if (p != null && System.currentTimeMillis() - pendingSinceMs > PAIRING_VALIDITY_MS) {
-                    finishPending(p);
-                    synchronized (lock) { lastSecretHash = null; }   // a dead link may be delivered again
-                    failure = "the pairing code expired";
-                    listener.onStatusChanged();
-                } else if (p != null || pairedName != null) {
-                    session();
-                }
-            } catch (IOException e) {
-                Log.i(TAG, "connection: " + e.getMessage());
-            }
+            boolean ranSession = false;
+            if (state.expireIfDue()) listener.onStatusChanged();
+            else if (state.pending() != null || state.isPaired()) ranSession = tryEndpoints();
             outQueue = null;
             streamW = streamH = 0;
             VideoDecoder d = decoder;
             if (d != null) d.reset();
-            listener.onDisconnected();
+            if (ranSession) listener.onDisconnected();
             if (!running) break;
             try {
-                Thread.sleep(1000);
+                Thread.sleep(ranSession ? 300 : 1000);
             } catch (InterruptedException e) {
                 break;
             }
         }
     }
 
-    private void session() throws IOException {
+    /**
+     * One round: tries every endpoint of the plan in order (USB first, S2) until a session is established. @return true when a
+     * session was up (and has now ended), false when nothing connected.
+     */
+    private boolean tryEndpoints() {
+        PairingUri p = state.pending();
+        PairingStore.Pinned pinned = store.pinned();
+        byte[] hostKey = p != null ? p.hostKey : pinned == null ? null : pinned.hostKey;
+        if (hostKey == null) return false;
+        Endpoint link = p == null ? null : TransportPolicy.wifi(p.host, p.port, "link");
+        Endpoint stored = p != null || pinned == null ? null : TransportPolicy.wifi(pinned.host, pinned.port, "stored");
+        Discovery disc = discovery;
+        List<Endpoint> found = disc == null ? Collections.<Endpoint>emptyList() : disc.lookup(hostKey);
+        List<Endpoint> plan = TransportPolicy.plan(p != null && state.pendingFromQr(), link, stored, found);
+        boolean sawEof = false, wifiTried = false;
+        for (Endpoint ep : plan) {
+            if (!running) return false;
+            Outcome o = session(ep);
+            if (o == Outcome.ENDED) return true;
+            if (ep.kind == Kind.USB) policy.usbAttemptFailed(nowMs());
+            else wifiTried = true;
+            if (o == Outcome.PRE_HELLO_EOF) sawEof = true;
+            if (p != null && state.pending() != p) return false;   // the pairing attempt ended (refused, superseded, expired)
+        }
+        if (p == null && sawEof) {
+            state.preHelloEof();
+            listener.onStatusChanged();
+        }
+        setTransportLine("USB: not connected · Wi-Fi: " + (!wifiTried ? "searching…" : found.isEmpty() ? "stored address not answering" : "Mac found, not answering"));
+        long now = nowMs();
+        if (disc != null && found.isEmpty() && now - lastDiscoveryRefreshMs > DISCOVERY_REFRESH_MS) {
+            lastDiscoveryRefreshMs = now;
+            disc.refresh();
+        }
+        return false;
+    }
+
+    private Outcome session(Endpoint ep) {
+        try {
+            return sessionIo(ep) ? Outcome.ENDED : Outcome.FAILED;
+        } catch (PreHelloEof e) {
+            Log.i(TAG, ep.kind + " " + ep.via + ": " + e.getMessage());
+            return Outcome.PRE_HELLO_EOF;
+        } catch (IOException e) {
+            Log.i(TAG, ep.kind + " " + ep.via + ": " + e.getMessage());
+            return Outcome.FAILED;
+        }
+    }
+
+    /** @return true when the handshake succeeded (the session ran and ended). Throws on every failure. */
+    private boolean sessionIo(Endpoint ep) throws IOException {
         Socket s = new Socket();
         final PairingUri uri;
         synchronized (lock) {
-            uri = pending;
+            uri = state.pending();
             sessionUri = uri;
             socket = s;
         }
+        Thread usbProbe = null;
+        boolean established = false;
         try {
             s.setTcpNoDelay(true);
-            s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000);
-            Log.i(TAG, "connected to host");
+            s.connect(new InetSocketAddress(ep.host, ep.port), ep.kind == Kind.USB ? USB_CONNECT_MS : WIFI_CONNECT_MS);
+            Log.i(TAG, "connected to host over " + ep.kind + " (" + ep.via + ")");
             OutputStream out = s.getOutputStream();
             DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(s.getInputStream(), 65536));
 
@@ -225,7 +280,10 @@ public class StreamClient {
             V4.Handshake hs;
             V4.Records tx, rx;
             try {
-                hs = new V4.Handshake(panelW, panelH, mode, V4.generateKey(), store.identity(), hostKey,
+                boolean wasPaired = state.isPaired();
+                V4.Key identity = state.identity(store);   // may regenerate the identity and drop the pin: keeps the paired name in step
+                if (wasPaired != state.isPaired()) listener.onStatusChanged();
+                hs = new V4.Handshake(panelW, panelH, mode, V4.generateKey(), identity, hostKey,
                         uri == null ? null : uri.secret());
             } catch (GeneralSecurityException e) {
                 throw new IOException("handshake setup failed: " + e.getMessage());
@@ -255,8 +313,10 @@ public class StreamClient {
             } catch (IOException e) {
                 // Closed (EOF/reset) before the host's confirm. Before its hello: nobody is serving (adb reverse is up, the host
                 // is not listening, or it is restarting); nothing was refused and no secret was spent, so keep the state and
-                // retry. After its hello: the host refused us and sent nothing else.
+                // retry (and, in mode 0, count it: after a few rounds the screen says the Mac may not be running). After its
+                // hello: the host refused us and sent nothing else.
                 if (running && gotHostHello) handshakeFailed(uri, "the Mac refused the pairing code (expired, already used, or another Mac)");
+                if (!gotHostHello && (e instanceof EOFException || e instanceof SocketException)) throw new PreHelloEof("closed before the host hello");
                 throw e;
             } catch (GeneralSecurityException e) {
                 handshakeFailed(uri, "cryptographic error");
@@ -264,24 +324,29 @@ public class StreamClient {
             }
             s.setSoTimeout(0);
             long ms = (System.nanoTime() - t0) / 1_000_000;
-            Log.i(TAG, "handshake ok: " + ms + " ms (ecdh " + hs.ecdhNanos / 1_000_000 + " ms), mode " + mode);
+            Log.i(TAG, "handshake ok over " + ep.kind + ": " + ms + " ms (ecdh " + hs.ecdhNanos / 1_000_000 + " ms), mode " + mode);
             if (uri != null) {
+                // Address kept for later Wi-Fi connections: the link's LAN address, else the one this session used (if it was Wi-Fi).
+                Endpoint keep = TransportPolicy.wifi(uri.host, uri.port, "link");
+                if (keep == null && ep.kind == Kind.WIFI) keep = ep;
                 try {
-                    store.savePinned(uri.hostKey, uri.name);
+                    store.savePinned(uri.hostKey, uri.name, keep == null ? null : keep.host, keep == null ? 0 : keep.port);
                 } catch (IOException e) {
                     handshakeFailed(uri, "could not store the pairing");
                     throw e;
                 }
-                pairedName = uri.name;
-                finishPending(uri);
-                failure = null;
+                state.paired(uri);
                 Log.i(TAG, "paired with " + hostName);
-                listener.onStatusChanged();
-            } else if (rejects != 0 || failure != null) {
-                rejects = 0;
-                failure = null;
-                listener.onStatusChanged();
+            } else {
+                if (ep.kind == Kind.WIFI) {
+                    try { store.updateEndpoint(hostKey, ep.host, ep.port); } catch (IOException e) { Log.i(TAG, "could not remember the Wi-Fi address"); }
+                }
             }
+            state.connected();
+            established = true;
+            policy.connected(ep.kind);
+            setTransportLine(ep.kind == Kind.USB ? "via USB" : "via Wi-Fi");
+            listener.onStatusChanged();
 
             // Writer thread: the only owner of the socket output and of the C2H record counter.
             final LinkedBlockingQueue<byte[]> q = new LinkedBlockingQueue<>();
@@ -297,6 +362,10 @@ public class StreamClient {
                 }
             }, "tdsp-write");
             writer.start();
+            if (ep.kind == Kind.WIFI) {
+                usbProbe = new Thread(() -> probeUsb(s), "tdsp-usbprobe");
+                usbProbe.start();
+            }
 
             try {
                 readRecords(in, rx, q);
@@ -304,18 +373,51 @@ public class StreamClient {
                 writer.interrupt();
             }
         } finally {
-            closeSocket();
+            if (usbProbe != null) usbProbe.interrupt();
+            if (established) policy.disconnected();
+            try { s.close(); } catch (IOException ignored) {}
             synchronized (lock) { socket = null; sessionUri = null; }
+        }
+        return true;
+    }
+
+    /**
+     * While on Wi-Fi: every few seconds a cheap connect to the USB endpoint; when it succeeds the Wi-Fi session is closed so the next
+     * round (USB first) takes over. The probe connection itself is closed unused (the host drops it as an unauthenticated peer).
+     */
+    private void probeUsb(Socket wifiSocket) {
+        try {
+            while (running && !wifiSocket.isClosed()) {
+                Thread.sleep(250);
+                if (!policy.shouldProbeUsb(nowMs())) continue;
+                Socket probe = new Socket();
+                boolean up = false;
+                try {
+                    probe.connect(new InetSocketAddress(TransportPolicy.USB_HOST, TransportPolicy.USB_PORT), USB_PROBE_CONNECT_MS);
+                    up = true;
+                } catch (IOException e) {
+                    // no adb reverse: stay on Wi-Fi
+                } finally {
+                    try { probe.close(); } catch (IOException ignored) {}
+                }
+                if (up) {
+                    Log.i(TAG, "USB is available again: switching from Wi-Fi");
+                    policy.usbProbeSucceeded();
+                    try { wifiSocket.close(); } catch (IOException ignored) {}
+                    return;
+                }
+            }
+        } catch (InterruptedException e) {
+            // session ended
         }
     }
 
     /** A refused handshake: mode 1 ends the pairing attempt (the secret is single use); mode 0 counts toward the hint. */
     private void handshakeFailed(PairingUri uri, String reason) {
         if (uri != null) {
-            finishPending(uri);
-            failure = reason;
+            state.pairingFailed(uri, reason);
             Log.i(TAG, "pairing failed: " + reason);
-        } else if (++rejects == REJECTS_BEFORE_HINT) {
+        } else if (state.refused() == ClientState.REJECTS_BEFORE_HINT) {
             Log.i(TAG, "host refused the paired handshake");
         }
         listener.onStatusChanged();

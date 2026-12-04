@@ -56,6 +56,9 @@ public class V4Test {
         @SuppressWarnings("unchecked") List<Object> cases = (List<Object>) v.get("cases");
         int width = ((Number) v.get("width")).intValue(), height = ((Number) v.get("height")).intValue();
         check("vector file has cases", cases.size() >= 2);
+        check("host key fingerprint equals the Mac's (hs_pub of the vectors)",
+                Fingerprint.hex(unhex(s(keys, "hs_pub"))).equals("da35a142ef073d5a8b155a5bec3a7cdfc86c1cc3fd4fcd79ca7df849b6606b46"));
+        check("fingerprint display equals the Mac's", Fingerprint.display(unhex(s(keys, "hs_pub"))).equals("DA35 A142 EF07 3D5A 8B15 5A5B EC3A 7CDF"));
 
         V4.Key ce = V4.keyFromScalar(unhex(s(keys, "ce_priv")), unhex(s(keys, "ce_pub")));
         V4.Key cs = V4.keyFromScalar(unhex(s(keys, "cs_priv")), unhex(s(keys, "cs_pub")));
@@ -224,6 +227,8 @@ public class V4Test {
         }
     }
 
+    static byte[] offCurveOther(byte[] p) throws GeneralSecurityException { return V4.generateKey().pub; }
+
     static byte[] offCurve(byte[] p) { byte[] q = p.clone(); q[64] ^= 1; return q; }
 
     static byte[] concat(byte[]... parts) {
@@ -330,11 +335,13 @@ public class V4Test {
         PairingInbox.Item nul = PairingInbox.take(1001);
         check("inbox reports a missing link as invalid", nul != null && nul.uri == null);
         PairingInbox.offer(good, 1000);
-        check("inbox drops a link older than the TTL", PairingInbox.take(1000 + PairingInbox.TTL_MS + 1) == null);
+        PairingInbox.Item old = PairingInbox.take(1000 + PairingInbox.TTL_MS + 1);
+        check("inbox does not hand out a link older than the TTL (it reports it as expired)", old != null && old.uri == null && old.expired);
         PairingInbox.offer(good, 1000);
         check("inbox keeps a link exactly at the TTL", PairingInbox.take(1000 + PairingInbox.TTL_MS) != null);
         PairingInbox.offer(good, 5000);
-        check("inbox rejects a clock that went backwards", PairingInbox.take(4000) == null);
+        PairingInbox.Item bk = PairingInbox.take(4000);
+        check("inbox rejects a clock that went backwards (as expired)", bk != null && bk.uri == null && bk.expired);
         PairingInbox.offer(good, 1000);
         PairingInbox.offer("sparepane://pair?v=3", 1000);
         PairingInbox.Item last = PairingInbox.take(1001);
@@ -375,6 +382,19 @@ public class V4Test {
             V4.Key id2 = d.identity();
             check("malformed identity is regenerated", V4.isValidPoint(id2.pub) && !Arrays.equals(id2.pub, id.pub));
             check("regenerated identity drops the pin", d.pinned() == null);
+            d.savePinned(hs, "Mac", "192.168.1.20", 7070);
+            check("pin keeps the link's LAN address as the fallback", d.pinned() != null && "192.168.1.20".equals(d.pinned().host) && d.pinned().port == 7070
+                    && Arrays.equals(new PairingStore(sub).pinned().hostKey, hs));
+            d.savePinned(hs, "Mac", "127.0.0.1", 7070);
+            check("a loopback address is never stored as a fallback", d.pinned() != null && d.pinned().host == null);
+            d.savePinned(hs, "Mac");
+            check("a pin without an address (old format) still reads", d.pinned() != null && d.pinned().host == null && d.pinned().name.equals("Mac"));
+            d.updateEndpoint(hs, "192.168.1.77", 7071);
+            check("updateEndpoint records the address that worked", "192.168.1.77".equals(d.pinned().host) && d.pinned().port == 7071 && d.pinned().name.equals("Mac"));
+            d.updateEndpoint(offCurveOther(hs), "10.0.0.9", 7070);
+            check("updateEndpoint ignores another key", "192.168.1.77".equals(d.pinned().host));
+            Files.write(new File(sub, "host.pin").toPath(), (b64(hs) + "\n" + b64("M".getBytes(StandardCharsets.UTF_8)) + "\nnot-an-endpoint\n").getBytes(StandardCharsets.UTF_8));
+            check("a malformed stored address is ignored, the pin stays", d.pinned() != null && d.pinned().host == null && Arrays.equals(d.pinned().hostKey, hs));
             d.savePinned(hs, "Mac");
             d.clearPinned();
             check("clearPinned unpairs", new PairingStore(sub).pinned() == null);

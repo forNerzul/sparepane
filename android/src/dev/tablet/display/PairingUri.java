@@ -74,6 +74,9 @@ public final class PairingUri {
         return new PairingUri(h, port, name.isEmpty() ? "Mac" : name, key, secret);
     }
 
+    /** True for a dotted-quad unicast IPv4 as the link validation accepts it (no leading zeros, first octet 1 to 223). */
+    static boolean isUnicastIpv4(String h) { return h != null && IPV4.matcher(h).matches() && isUnicastHost(h); }
+
     /** First octet 1..223: not 0.0.0.0/8 ("this host"), multicast (224/4), reserved (240/4) or the limited broadcast. */
     private static boolean isUnicastHost(String h) {
         int first = Integer.parseInt(h.substring(0, h.indexOf('.')));
