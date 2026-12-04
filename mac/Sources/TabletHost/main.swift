@@ -6,6 +6,8 @@ signal(SIGPIPE, SIG_IGN)   // a send to a shut-down peer must be a normal EPIPE 
 if ProcessInfo.processInfo.environment["TD_SELFTEST"] != nil { runSelfTest() }
 if ProcessInfo.processInfo.environment["TD_GEN_V4_VECTORS"] != nil { print(v4VectorsJSON(), terminator: ""); exit(0) }
 if ProcessInfo.processInfo.environment["TD_CRYPTO_HELPER"] != nil { runCryptoHelper() }
+// T3/S7: menu bar app mode (Sparepane.app or --app). Never returns; everything below is the CLI host and is unchanged.
+if appModeRequested { runMenuBarApp() }
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))

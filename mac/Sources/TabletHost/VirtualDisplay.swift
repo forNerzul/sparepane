@@ -41,8 +41,9 @@ final class VirtualDisplay {
                     CGCompleteDisplayConfiguration(cfg, .forSession)
                 }
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))   // keep the main queue/run loop serviced (the display callbacks use it)
         }
-        print("[host] warning: could not switch the virtual display to \(width)x\(height)")
+        let cur = CGDisplayCopyDisplayMode(id).map { "\($0.pixelWidth)x\($0.pixelHeight)" } ?? "none"
+        print("[host] warning: could not switch the virtual display to \(width)x\(height) (current mode \(cur))")
     }
 }

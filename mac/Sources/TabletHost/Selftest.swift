@@ -172,6 +172,7 @@ func runSelfTest() -> Never {
     }
     chk2("hello: host hello v3 stream-size packet bytes (first record plaintext)", Proto.hello(width: 1280, height: 800).map { String($0) }.joined(separator: ","), "84,68,83,80,0,3,5,0,3,32")
     failures += selfTestV4()   // S5: v4 handshake, records, vectors, pairing, identity
+    failures += selfTestApp()  // S7: menu bar app logic
     // S9: trailing access unit delimiter
     chk2("aud: delimiter bytes", H264.accessUnitDelimiter.map { String($0) }.joined(separator: ","), "0,0,0,1,9,240")
     // S9: static-screen flush planner

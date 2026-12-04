@@ -25,6 +25,7 @@ final class Server {
         var pendingImage: Data?   // newest cursor image not yet written (S10); guarded by Server.lock
         var pendingPos: Data?     // newest cursor position not yet written: older ones are overwritten, never queued
         var flushQueued = false   // a cursor flush job is on sendQueue
+        var clientKey: Data?      // authenticated client's static key (set when it becomes current)
         var send: V4.RecordCipher?   // host -> client; only used on sendQueue (and before the conn is published)
         var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
         init(fd: Int32) { self.fd = fd }
@@ -39,6 +40,11 @@ final class Server {
     private var listenFD: Int32 = -1
 
     var hasClient: Bool { lock.lock(); defer { lock.unlock() }; return current != nil }
+    /// Static key of the authenticated current client (menu bar app: connected tablet label).
+    var currentClientKey: Data? { lock.lock(); defer { lock.unlock() }; return current?.clientKey }
+    /// Transport of the current client. Only the loopback (USB) listener exists until T4 adds Wi-Fi.
+    var currentTransport: Transport { .usb }
+    private var stopped = false   // guarded by lock
 
     init(port: UInt16, width: UInt16, height: UInt16, auth: HostAuth, stats: Stats) {
         self.auth = auth; self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
@@ -60,17 +66,34 @@ final class Server {
         guard r == 0 else { close(fd); throw posix("bind 127.0.0.1:\(port)") }
         guard listen(fd, 32) == 0 else { close(fd); throw posix("listen") }
         listenFD = fd
-        Thread.detachNewThread { [weak self] in self?.acceptLoop() }
+        Thread.detachNewThread { [weak self] in self?.acceptLoop(fd) }
+    }
+
+    /// Menu bar app: stops listening and disconnects every peer (authenticated or not). Safe to call once; the Server is not reusable.
+    func stop() {
+        lock.lock()
+        stopped = true
+        if let c = current { shutdownLocked(c) }
+        for c in pending { shutdownLocked(c) }
+        lock.unlock()
+        // The accept loop notices `stopped` within its poll interval and closes the listening socket; each reader closes its own fd.
     }
 
     private func posix(_ what: String) -> NSError {
         NSError(domain: "Server", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "\(what): \(String(cString: strerror(errno)))"])
     }
 
-    private func acceptLoop() {
+    private func acceptLoop(_ listenFD: Int32) {
+        defer { close(listenFD) }
         while true {
+            lock.lock(); let done = stopped; lock.unlock()
+            if done { return }
+            var p = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+            let pr = poll(&p, 1, 250)   // wakes up regularly so stop() can end the loop (closing a listening fd under accept(2) is not reliable)
+            if pr == 0 || (pr < 0 && errno == EINTR) { continue }
+            if pr < 0 { return }
             let cfd = accept(listenFD, nil, nil)
-            if cfd < 0 { if errno == EINTR { continue }; return }
+            if cfd < 0 { if errno == EINTR || errno == EAGAIN || errno == ECONNABORTED { continue }; return }
             var one: Int32 = 1
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -156,6 +179,7 @@ final class Server {
         lock.lock()
         let old = current
         conn.send = est.send
+        conn.clientKey = est.clientKey
         current = conn
         conn.refs += 1   // for the queued hello below
         if let old { shutdownLocked(old) }
