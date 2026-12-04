@@ -105,5 +105,11 @@ final class TransportTests {
         q.connected(Kind.WIFI);
         check("USB failing at startup does not silence later probes", q.shouldProbeUsb(f));
         check("current transport is tracked", q.current() == Kind.WIFI && (q.current() != Kind.USB));
+        // S2: an established session that is closed by an I/O error (host stop, unplug, Wi-Fi drop, USB probe switch) ended
+        // normally: the round stops, the activity is told and USB is not reported as a failed attempt.
+        check("established session closed by an I/O error is ENDED", TransportPolicy.outcome(true, false) == TransportPolicy.Outcome.ENDED);
+        check("established session ends as ENDED even if flagged pre-hello", TransportPolicy.outcome(true, true) == TransportPolicy.Outcome.ENDED);
+        check("closed before the host hello is PRE_HELLO_EOF", TransportPolicy.outcome(false, true) == TransportPolicy.Outcome.PRE_HELLO_EOF);
+        check("any other failure before the session is FAILED", TransportPolicy.outcome(false, false) == TransportPolicy.Outcome.FAILED);
     }
 }

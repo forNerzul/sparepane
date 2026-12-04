@@ -18,6 +18,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 import dev.tablet.display.TransportPolicy.Endpoint;
 import dev.tablet.display.TransportPolicy.Kind;
+import dev.tablet.display.TransportPolicy.Outcome;
 
 /**
  * Client of the Sparepane protocol v4 (docs/PROTOCOL.md): paired, encrypted channel carrying the v3 packets as AES-GCM records,
@@ -59,8 +60,6 @@ public class StreamClient {
     private static final int WIFI_CONNECT_MS = 2000;
     private static final int USB_PROBE_CONNECT_MS = 300;
     private static final long DISCOVERY_REFRESH_MS = 15_000;
-
-    private enum Outcome { ENDED, FAILED, PRE_HELLO_EOF }
 
     /** Connection closed before the host's hello: nobody is serving there (not a refusal). */
     private static final class PreHelloEof extends IOException {
@@ -241,19 +240,22 @@ public class StreamClient {
     }
 
     private Outcome session(Endpoint ep) {
+        boolean[] established = {false};
+        boolean preHelloEof = false;
         try {
-            return sessionIo(ep) ? Outcome.ENDED : Outcome.FAILED;
+            sessionIo(ep, established);
         } catch (PreHelloEof e) {
+            preHelloEof = true;
             Log.i(TAG, ep.kind + " " + ep.via + ": " + e.getMessage());
-            return Outcome.PRE_HELLO_EOF;
         } catch (IOException e) {
-            Log.i(TAG, ep.kind + " " + ep.via + ": " + e.getMessage());
-            return Outcome.FAILED;
+            // After the handshake this is how a session normally ends (host stop, unplug, Wi-Fi drop, USB probe switch).
+            Log.i(TAG, ep.kind + " " + ep.via + (established[0] ? ": session ended: " : ": ") + e.getMessage());
         }
+        return TransportPolicy.outcome(established[0], preHelloEof);
     }
 
-    /** @return true when the handshake succeeded (the session ran and ended). Throws on every failure. */
-    private boolean sessionIo(Endpoint ep) throws IOException {
+    /** Runs one connection; sets established[0] once the handshake succeeded. Returns or throws when it is over. */
+    private void sessionIo(Endpoint ep, boolean[] established) throws IOException {
         Socket s = new Socket();
         final PairingUri uri;
         synchronized (lock) {
@@ -262,7 +264,6 @@ public class StreamClient {
             socket = s;
         }
         Thread usbProbe = null;
-        boolean established = false;
         try {
             s.setTcpNoDelay(true);
             s.connect(new InetSocketAddress(ep.host, ep.port), ep.kind == Kind.USB ? USB_CONNECT_MS : WIFI_CONNECT_MS);
@@ -343,7 +344,7 @@ public class StreamClient {
                 }
             }
             state.connected();
-            established = true;
+            established[0] = true;
             policy.connected(ep.kind);
             setTransportLine(ep.kind == Kind.USB ? "via USB" : "via Wi-Fi");
             listener.onStatusChanged();
@@ -374,11 +375,10 @@ public class StreamClient {
             }
         } finally {
             if (usbProbe != null) usbProbe.interrupt();
-            if (established) policy.disconnected();
+            if (established[0]) policy.disconnected();
             try { s.close(); } catch (IOException ignored) {}
             synchronized (lock) { socket = null; sessionUri = null; }
         }
-        return true;
     }
 
     /**

@@ -13,6 +13,19 @@ import java.util.Map;
 final class TransportPolicy {
     enum Kind { USB, WIFI }
 
+    /** How one connection attempt ended (S2). */
+    enum Outcome { ENDED, FAILED, PRE_HELLO_EOF }
+
+    /**
+     * A session that was established ended normally, whatever closed it (host stop, unplug, Wi-Fi drop, the USB probe switching
+     * away): the round stops, the activity is told and USB is not reported as a failed attempt. Before that, a close before the
+     * host's hello means nobody is serving there; anything else is a failed attempt.
+     */
+    static Outcome outcome(boolean established, boolean preHelloEof) {
+        if (established) return Outcome.ENDED;
+        return preHelloEof ? Outcome.PRE_HELLO_EOF : Outcome.FAILED;
+    }
+
     static final String USB_HOST = "127.0.0.1";
     static final int USB_PORT = 7070;
     static final long USB_PROBE_INTERVAL_MS = 2500;
