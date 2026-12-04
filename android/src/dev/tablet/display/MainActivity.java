@@ -80,7 +80,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
     private void updateStatusText() {
         status.setText(!client.hasToken() ? "Waiting for Mac… (start with run.sh)"
-                : client.isTokenRejected() ? "Waiting for Mac… (token rejected — re-run run.sh)"
+                : client.isTokenRejected() ? "Waiting for Mac… (Mac not running or token rejected — re-run run.sh)"
                 : "Waiting for Mac…");
     }
 
