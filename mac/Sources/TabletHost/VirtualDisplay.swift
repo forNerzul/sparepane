@@ -10,7 +10,7 @@ final class VirtualDisplay {
     init?() {
         let desc = CGVirtualDisplayDescriptor()
         desc.queue = DispatchQueue.main
-        desc.name = "Tablet Display"
+        desc.name = "Sparepane"
         desc.maxPixelsWide = UInt32(Self.width)
         desc.maxPixelsHigh = UInt32(Self.height)
         // ~10.1" 16:10 panel: 217.5 x 135.9 mm

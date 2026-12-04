@@ -1,10 +1,13 @@
-# Tablet Display
+# Sparepane
 
-Use the Samsung Galaxy Tab 4 (SM-T535) as an **extra display** of the Mac over USB,
-with touch driving the Mac pointer.
+Give a spare Android tablet a second life as a **low-latency extra display for your Mac**:
+over USB, extending (not mirroring) the desktop, with touch driving the Mac pointer.
+
+Built and tuned on a Samsung Galaxy Tab 4 10.1 (SM-T535, Android 11, 32-bit, 1280×800) and
+an Apple Silicon Mac. The tablet app needs Android 11 or later and a hardware H.264 decoder.
 
 ```bash
-cd tablet-display && ./run.sh
+./run.sh
 ```
 
 That is all once the one-time setup below is done. To stop, press **Ctrl-C** in the
@@ -26,7 +29,7 @@ Ghostty window the script opened (or close the window).
 
 ## Using it
 
-- The tablet appears as **Tablet Display** (1280×800, 60 Hz) in System Settings → Displays.
+- The tablet appears as **Sparepane** (1280×800, 60 Hz) in System Settings → Displays.
   Drag it to match where the tablet sits. It exists only while the host runs.
 - **Touch:** tap = click, two quick taps = double click (three = triple), one finger dragging =
   drag, two fingers = scroll (content follows the fingers).
@@ -41,13 +44,13 @@ Ghostty window the script opened (or close the window).
 | Encode | Mac | VideoToolbox hardware H.264, real time, no B-frames, keyframe on request |
 | Transport | USB | TCP on `127.0.0.1:7070`, tunneled with `adb reverse`; never on the network |
 | Decode | Tablet | `MediaCodec` hardware H.264 straight to a `SurfaceView`, newest frame only |
-| Pointer | Mac → Tablet | The Mac sends the pointer position (polled at 240 Hz, sent only when it changes) and the real cursor image (arrow, hand, I-beam, resize… whenever it changes); the tablet draws it in an overlay above the video, so pointer movement does not wait for capture, encode and decode. The cursor shape comes from the Mac and is hidden when the pointer is not on the Tablet Display |
+| Pointer | Mac → Tablet | The Mac sends the pointer position (polled at 240 Hz, sent only when it changes) and the real cursor image (arrow, hand, I-beam, resize… whenever it changes); the tablet draws it in an overlay above the video, so pointer movement does not wait for capture, encode and decode. The cursor shape comes from the Mac and is hidden when the pointer is not on the Sparepane display |
 | Touch | Tablet → Mac | Touch packets become mouse events through Accessibility |
 
 **Security:** the host listens on loopback only, and every run generates a random session token
 that the host and the app must share. Without it a client gets no video, no pointer data and cannot click. Protocol version 3: the host and the app must both be from this version (`./run.sh --rebuild`).
 
-**Logs:** the host prints stats every 2 s (also in `$TMPDIR/tablet-display-host.log`);
+**Logs:** the host prints stats every 2 s (also in `$TMPDIR/sparepane-host.log`);
 the tablet logs to `adb logcat -s TabletDisplay`.
 
 ## Layout
@@ -55,7 +58,7 @@ the tablet logs to `adb logcat -s TabletDisplay`.
 - `mac/`: SwiftPM host (`swift build -c release`; `TD_SELFTEST=1 .build/release/TabletHost` runs the self-test)
 - `android/`: receiver app, built without Gradle (`./build.sh install`)
 - `run.sh`: one-command start
-- Spec and history: `../odd/tasks/tablet-display.md`
+- Spec, decisions and measurements: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
 
 ## Known limits
 

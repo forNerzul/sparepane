@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a signed debug APK without Gradle, using only the Android SDK build tools.
-# Usage: ./build.sh            -> build/tablet-display.apk
+# Usage: ./build.sh            -> build/sparepane.apk
 #        ./build.sh install    -> build and `adb install -r` on the connected device
 set -euo pipefail
 
@@ -48,14 +48,14 @@ echo "6/6 Signing (local debug key)"
 if [ ! -f "$KEYSTORE" ]; then
     "$JAVA_BIN/keytool" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
         -alias debug -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Tablet Display Debug" >/dev/null 2>&1
+        -dname "CN=Sparepane Debug" >/dev/null 2>&1
 fi
 "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android \
-    --out "$OUT/tablet-display.apk" "$OUT/aligned.apk"
-rm -f "$OUT/unsigned.apk" "$OUT/aligned.apk" "$OUT/tablet-display.apk.idsig"
+    --out "$OUT/sparepane.apk" "$OUT/aligned.apk"
+rm -f "$OUT/unsigned.apk" "$OUT/aligned.apk" "$OUT/sparepane.apk.idsig"
 
-echo "APK: $OUT/tablet-display.apk"
+echo "APK: $OUT/sparepane.apk"
 
 if [ "${1:-}" = "install" ]; then
-    "$SDK/platform-tools/adb" install -r "$OUT/tablet-display.apk"
+    "$SDK/platform-tools/adb" install -r "$OUT/sparepane.apk"
 fi

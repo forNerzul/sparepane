@@ -15,7 +15,7 @@ PACKAGE=dev.tablet.display
 TERMINAL_APP="${TD_TERMINAL_APP:-Ghostty}"
 ADB="${ADB:-$(command -v adb || echo "$HOME/Library/Android/sdk/platform-tools/adb")}"
 HOST_BIN="$HERE/mac/.build/release/TabletHost"
-LOG="${TMPDIR:-/tmp}/tablet-display-host.log"
+LOG="${TMPDIR:-/tmp}/sparepane-host.log"
 
 say() { printf '[run] %s\n' "$*"; }
 die() { printf '[run] error: %s\n' "$*" >&2; exit 1; }
@@ -44,7 +44,7 @@ fi
 # 5. Session token (S3): fresh per run, never printed. Handed to the host through a
 #    private launcher script that deletes itself, and to the app as an intent extra.
 TOKEN="$(openssl rand -hex 16)"
-LAUNCHER="$(mktemp "${TMPDIR:-/tmp}/tablet-display-launch.XXXXXX")"
+LAUNCHER="$(mktemp "${TMPDIR:-/tmp}/sparepane-launch.XXXXXX")"
 chmod 600 "$LAUNCHER"
 cat > "$LAUNCHER" <<EOF
 #!/bin/sh
@@ -52,7 +52,7 @@ rm -f "$LAUNCHER"
 export TD_TOKEN='$TOKEN'
 cleanup() { "$ADB" reverse --remove tcp:$PORT >/dev/null 2>&1; }
 trap cleanup EXIT INT TERM
-echo "Tablet Display host. Ctrl-C or close this window to stop."
+echo "Sparepane host. Ctrl-C or close this window to stop."
 "$HOST_BIN" 2>&1 | tee "$LOG"
 EOF
 chmod 700 "$LAUNCHER"
