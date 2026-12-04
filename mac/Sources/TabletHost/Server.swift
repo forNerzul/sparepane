@@ -124,7 +124,7 @@ final class Server {
     /// v4 handshake (S5) with one hard overall deadline for everything below. Returns nil (after logging a reason that never
     /// includes key material or secrets) on any failure. Touches no shared state except reading the paired list and pairing
     /// secrets, so a bad peer cannot disturb the current client. The peer is sent at most the 71-byte host hello before it has
-    /// proved itself; the host confirm only after the client confirm verified.
+    /// proved itself; the host confirm only after the client confirm verified AND the commit (pairing secret burned, client stored) succeeded.
     private func authenticate(_ fd: Int32) -> (HostHandshake, HostHandshake.Established)? {
         let deadline = Date().addingTimeInterval(Server.helloTimeout)
         var hello = [UInt8](repeating: 0, count: V4.clientHelloSize)
@@ -138,9 +138,7 @@ final class Server {
         guard readFully(fd, &confirm, confirm.count, deadline: deadline) else { print("[server] rejected: confirm not received in time"); return nil }
         switch hs.finish(confirm: confirm) {
         case .failure(let e): print("[server] rejected: \(e.rawValue)"); return nil
-        case .success(let est):
-            guard writeAll(fd, est.hostConfirm) else { return nil }
-            return (hs, est)
+        case .success(let est): return (hs, est)   // the host confirm is written by serve(), only after the commit
         }
     }
 
@@ -161,22 +159,32 @@ final class Server {
         lock.unlock()
         if evicted != nil { print("[server] too many pending connections: evicting the oldest") }
         let result = authenticate(conn.fd)
+        // Claim the connection: it must still be pending (not evicted, server not stopped). Leaving `pending` here means no eviction
+        // can hit it between the commit and the confirm below, and the claim happens BEFORE anything is burned or stored.
         lock.lock()
         let stillPending = pending.firstIndex { $0 === conn }.map { pending.remove(at: $0) } != nil
+        let running = !stopped
         lock.unlock()
-        guard stillPending, let (hs, est) = result else { return }
+        guard stillPending, running, let (hs, est) = result else { return }
         let (w, h) = (est.width, est.height)
-        // Mode 1: burn the pairing secret and store the tablet only now (still live, both confirms done), atomically.
+        // Commit first (mode 1: burn the pairing secret and store the tablet, atomically; mode 0: nothing), THEN confirm. On any
+        // commit failure (secret raced/expired, store full or unwritable) the peer gets nothing more and the connection closes:
+        // a tablet must never pin a host that did not remember it.
+        let hostConfirm: Data
         switch hs.commit(est, label: "Tablet \(w)x\(h)") {
         case .failure(let e): print("[server] rejected: \(e.rawValue)"); return
-        case .success: if est.mode == V4.modePairing { print("[server] paired a new tablet (\(auth.paired.list.count) paired)") }
+        case .success(let c):
+            hostConfirm = c
+            if est.mode == V4.modePairing { print("[server] paired a new tablet (\(auth.paired.list.count) paired)") }
         }
+        guard writeAll(conn.fd, hostConfirm) else { return }
 
         // Authenticated: replace any existing client. The swap happens under the lock; onDisconnect (release of any
         // held button) is called only AFTER the swap. Touches are dispatched under the same lock after an isCurrent
         // check (see below), so every touch the old client got accepted was enqueued to the injector before the
         // swap, and the release enqueued here is ordered after all of them: no stale event can follow the release.
         lock.lock()
+        if stopped { lock.unlock(); return }   // stop() ran while this connection was between claim and publication
         let old = current
         conn.send = est.send
         conn.clientKey = est.clientKey

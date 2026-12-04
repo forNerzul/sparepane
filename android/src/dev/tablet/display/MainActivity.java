@@ -69,15 +69,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         updateStatusText();
     }
 
+    static final String EXTRA_PAIRING_URI = "pairing_uri";
+
     /**
-     * Takes a pairing URI from the launching intent's data (VIEW sparepane://pair?..., from `am start -d` or, later, the
-     * QR scanner). Strictly validated; held in memory until pairing succeeds or fails; the secret is never logged. The
-     * intent data is dropped after use so a recreate or Recents relaunch cannot replay it.
+     * Takes a pairing URI from the launching intent: the string extra `pairing_uri` (`am start --es pairing_uri '<uri>'`, from
+     * run.sh and the menu app: extras are not logged by ActivityTaskManager) or the data of a VIEW sparepane://pair?... intent
+     * (the QR scanner, later). Strictly validated; held in memory until pairing succeeds or fails; the secret is never logged.
+     * Both are dropped from the intent after use so a recreate or Recents relaunch cannot replay them. Callers apply the same
+     * new-launch / onNewIntent rules to both paths (see onCreate).
      */
     private void applyPairingIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
-        String raw = intent.getDataString();
-        intent.setData(null);
+        if (intent == null) return;
+        String raw = null;
+        boolean has = false;
+        if (intent.hasExtra(EXTRA_PAIRING_URI)) {
+            has = true;
+            raw = intent.getStringExtra(EXTRA_PAIRING_URI);   // null when it is not a String
+            intent.removeExtra(EXTRA_PAIRING_URI);
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+            if (raw == null) raw = intent.getDataString();
+            has = true;
+            intent.setData(null);
+        }
+        if (!has) return;
         setIntent(intent);
         if (raw == null || !raw.startsWith("sparepane:")) return;
         PairingUri uri = PairingUri.parse(raw);

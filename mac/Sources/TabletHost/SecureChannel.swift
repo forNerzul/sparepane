@@ -162,7 +162,7 @@ final class HostHandshake {
     struct Established {
         let width: UInt16, height: UInt16, mode: UInt8
         let clientKey: Data
-        let hostConfirm: Data
+        fileprivate let hostConfirm: Data   // released only by commit(): never write it before the commit succeeded
         let send: V4.RecordCipher       // host -> client
         let recv: V4.RecordCipher       // client -> host
         fileprivate let pairingSecret: Data?
@@ -187,7 +187,7 @@ final class HostHandshake {
         }
     }
 
-    /// Verifies the client confirm and the authorization (S5). On success returns the record ciphers and the host confirm to send.
+    /// Verifies the client confirm and the authorization (S5). On success returns the record ciphers; the host confirm is released only by `commit`.
     func finish(confirm: [UInt8]) -> Result<Established, Reject> {
         guard let h = hello else { return .failure(.internalError) }
         let given = Data(confirm)
@@ -218,12 +218,15 @@ final class HostHandshake {
         } catch { return .failure(.internalError) }
     }
 
-    /// Mode 1: burns the pairing secret and stores the client key, atomically w.r.t. other connections using the same secret.
-    /// Called by the server only once this connection is still live; mode 0 is a no-op.
-    func commit(_ est: Established, label: String) -> Result<Void, Reject> {
-        guard let s = est.pairingSecret else { return .success(()) }
-        guard auth.secrets.consume(s) else { return .failure(.pairingRaced) }
-        do { _ = try auth.paired.add(key: est.clientKey, label: label, now: Date()) } catch { return .failure(.pairingStore) }
-        return .success(())
+    /// Authorization commit (S5). Mode 1: burns the pairing secret and stores the client key, atomically w.r.t. other connections using
+    /// the same secret; mode 0: nothing to commit. Returns the host confirm to write: it exists only after the commit succeeded, so a
+    /// connection whose commit failed (secret raced/expired, store full or unwritable) never gets one. The server calls this once the
+    /// connection is verified live, and writes nothing else to the peer on failure.
+    func commit(_ est: Established, label: String) -> Result<Data, Reject> {
+        if let s = est.pairingSecret {
+            guard auth.secrets.consume(s) else { return .failure(.pairingRaced) }
+            do { _ = try auth.paired.add(key: est.clientKey, label: label, now: Date()) } catch { return .failure(.pairingStore) }
+        }
+        return .success(est.hostConfirm)
     }
 }

@@ -71,7 +71,7 @@ def recvn(s, n, timeout=3):
     return b
 def client_hello(mode, ce_pub, cs_pub, ver=4, w=1280, h=800): return b"SPNE" + struct.pack(">HHHB", ver, w, h, mode) + ce_pub + cs_pub
 
-def handshake(s, mode=0, cs=None, secret=None, hs_pub=None, confirm_tweak=None, send_confirm=True):
+def handshake(s, mode=0, cs=None, secret=None, hs_pub=None, confirm_tweak=None, send_confirm=True, delay=0):
     """Runs the client side. Returns (Sess|None, stage) where stage says how far it got: 'ok', 'no-host-hello', 'no-host-confirm'."""
     cs_priv, cs_pub = cs or (CS_PRIV, CS_PUB)
     ce_priv, ce_pub = keygen()
@@ -84,7 +84,9 @@ def handshake(s, mode=0, cs=None, secret=None, hs_pub=None, confirm_tweak=None, 
     conf = hmac.new(okm[64:96], th, hashlib.sha256).digest()
     if confirm_tweak: conf = confirm_tweak(conf)
     if not send_confirm: return None, "held"
-    s.sendall(conf)
+    if delay: time.sleep(delay)
+    try: s.sendall(conf)
+    except OSError: return None, "closed-before-confirm"
     hc = recvn(s, 32, 4)
     if len(hc) != 32: return None, "no-host-confirm"
     if not hmac.compare_digest(hc, hmac.new(okm[96:128], th, hashlib.sha256).digest()): return None, "bad-host-confirm"
@@ -215,6 +217,24 @@ before_auth("paired key presented without its private key", lambda b: handshake(
 before_auth("mode 1 with a wrong secret", lambda b: handshake(b, mode=1, secret=os.urandom(32), cs=keygen()), True)
 before_auth("mode 1 with the burned secret", lambda b: handshake(b, mode=1, secret=SECRET, cs=keygen()), True)
 before_auth("client that pinned a different host key", lambda b: handshake(b, mode=0, hs_pub=keygen()[1]), True)
+# drip hello: one byte at a time must not extend the 3 s hello deadline (closed by ~3.5 s, nothing received)
+bd = conn(); t0 = time.time(); got = b""; closed_at = None; hello_bytes = client_hello(0, keygen()[1], CS_PUB)
+for i in range(141):
+    try: bd.sendall(hello_bytes[i:i + 1])
+    except OSError: closed_at = time.time() - t0; break
+    bd.settimeout(0.3)
+    try:
+        c = bd.recv(4096)
+        if not c: closed_at = time.time() - t0; break
+        got += c
+    except socket.timeout: pass
+    except ConnectionResetError: closed_at = time.time() - t0; break
+    if time.time() - t0 > 6: break
+bd.close()
+chk("E: drip-fed hello is closed by ~3.5 s and nothing is received", closed_at is not None and closed_at < 3.8 and got == b"", (closed_at, len(got)))
+# late confirm: a valid handshake whose confirm arrives after the 3 s deadline gets 0 bytes (no host confirm)
+bl = conn(); t0 = time.time(); sess_l, stage_l = handshake(bl, mode=0, delay=3.5); dl, eofl = drain(bl, 1); bl.close()
+chk("E: confirm sent after 3.5 s gets 0 bytes (no host confirm)", sess_l is None and stage_l in ("no-host-confirm", "closed-before-confirm") and dl == b"", (stage_l, len(dl)))
 # replay of a recorded valid client hello + confirm on a new connection
 b1 = conn(); ch = client_hello(0, keygen()[1], CS_PUB)
 # (a recorded exchange: the host's fresh ephemeral key changes th, so the old confirm must fail)

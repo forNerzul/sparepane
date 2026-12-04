@@ -181,8 +181,10 @@ func selfTestV4() -> Int {
         eq("pairing: valid secret accepted", why(o.host), "accepted")
         if case .success(let est) = o.host, let keys = o.keys {
             ok("pairing: client not stored before commit", !rig.paired.contains(c.cs.publicKey.x963Representation))
-            ok("pairing: host confirm equals HMAC(kc_h, th)", ctEqual(est.hostConfirm, V4.confirm(key: keys.kcH, th: V4.transcript(clientHello: V4.clientHello(width: 1280, height: 800, mode: 1, ce: c.ce.publicKey.x963Representation, cs: c.cs.publicKey.x963Representation), hostHello: o.hostHello!))))
-            if case .success = o.hs.commit(est, label: "Tablet 1280x800") {} else { ok("pairing: commit", false) }
+            ok("pairing: secret still active before commit", rig.secrets.candidates() == [s])
+            let committed = o.hs.commit(est, label: "Tablet 1280x800")
+            var hostConfirm = Data(); if case .success(let c) = committed { hostConfirm = c } else { ok("pairing: commit", false) }
+            ok("pairing: host confirm (released by commit) equals HMAC(kc_h, th)", ctEqual(hostConfirm, V4.confirm(key: keys.kcH, th: V4.transcript(clientHello: V4.clientHello(width: 1280, height: 800, mode: 1, ce: c.ce.publicKey.x963Representation, cs: c.cs.publicKey.x963Representation), hostHello: o.hostHello!))))
             ok("pairing: client stored after commit", rig.paired.contains(c.cs.publicKey.x963Representation))
             ok("pairing: store lists label and ISO date", rig.paired.list.count == 1 && rig.paired.list[0].label == "Tablet 1280x800" && rig.paired.list[0].paired.count == 20 && rig.paired.list[0].paired.hasSuffix("Z"))
             ok("pairing: secret burned by commit", rig.secrets.candidates().isEmpty)
@@ -223,7 +225,7 @@ func selfTestV4() -> Int {
         if case .success(let ea) = a.host, case .success(let eb) = b.host {
             let r1 = a.hs.commit(ea, label: "A"), r2 = b.hs.commit(eb, label: "B")
             var wins = 0; for r in [r1, r2] { if case .success = r { wins += 1 } }
-            ok("pairing: two handshakes on one secret, exactly one commit wins", wins == 1 && rig.paired.list.count == 1, "wins \(wins)")
+            ok("pairing: two handshakes on one secret, exactly one commit wins (and yields the only host confirm)", wins == 1 && rig.paired.list.count == 1, "wins \(wins)")
         } else { ok("pairing: both handshakes verify before commit", false) }
     }
     do {   // expiry
@@ -348,6 +350,93 @@ func selfTestV4() -> Int {
         ok("uri: k decodes to the 65-byte host key, s to the 32-byte secret", base64urlDecode(q["k"] ?? "") == ce1.publicKey.x963Representation && base64urlDecode(q["s"] ?? "") == sec, uri)
         ok("uri: base64url without padding or +/", !(q["k"]! + q["s"]!).contains(where: { "+/=".contains($0) }))
         eq("uri: s for bytes 0..31", q["s"] ?? "", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+    }
+    do {   // Server level: the host confirm is only ever written after the pairing commit (burn + store) succeeded
+        final class FlakyBlob: BlobStore {
+            var data: Data?; var failWrites = false
+            func read() throws -> Data? { data }
+            func write(_ d: Data) throws { if failWrites { throw KeychainError(op: "write", status: -1) }; data = d }
+        }
+        final class Peer {
+            let fd: Int32; let th: Data; let kcH: Data
+            init?(port: UInt16, hsPub: V4.PublicKey, cs: V4.PrivateKey, secret: Data, sendConfirm: Bool = false) {
+                let sock = socket(AF_INET, SOCK_STREAM, 0)
+                var a = sockaddr_in(); a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); a.sin_family = sa_family_t(AF_INET)
+                a.sin_port = port.bigEndian; a.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let r = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+                var tv = timeval(tv_sec: 2, tv_usec: 0)
+                setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                let ce = V4.PrivateKey()
+                let ch = V4.clientHello(width: 1280, height: 800, mode: 1, ce: ce.publicKey.x963Representation, cs: cs.publicKey.x963Representation)
+                var hh = [UInt8](repeating: 0, count: 71)
+                guard r == 0, send(sock, Array(ch), ch.count, 0) == ch.count else { close(sock); return nil }
+                var got = 0
+                while got < 71 { let n = hh.withUnsafeMutableBytes { recv(sock, $0.baseAddress! + got, 71 - got, 0) }; if n <= 0 { close(sock); return nil }; got += n }
+                let hhd = Data(hh)
+                let t = V4.transcript(clientHello: ch, hostHello: hhd)
+                guard let he = try? V4.PublicKey(x963Representation: hhd.suffix(65)), let ikm = try? V4.clientIkm(ce: ce, cs: cs, he: he, hs: hsPub, secret: secret) else { close(sock); return nil }
+                let k = V4.keys(ikm: ikm, th: t)
+                fd = sock; th = t; kcH = k.kcH; pendingKcC = k.kcC
+                if sendConfirm { sendConfirmNow() }
+            }
+            let pendingKcC: Data
+            func sendConfirmNow() {
+                let c = V4.confirm(key: pendingKcC, th: th); _ = send(fd, Array(c), c.count, 0)
+            }
+            /// Everything the host sends until EOF/timeout: (bytes received, whether the first 32 are a valid host confirm).
+            func readAll() -> (Int, Bool) {
+                var data = Data(); var buf = [UInt8](repeating: 0, count: 4096)
+                while true { let n = recv(fd, &buf, buf.count, 0); if n <= 0 { break }; data.append(contentsOf: buf[0..<n]) }
+                close(fd)
+                return (data.count, data.count >= 32 && V4.confirmValid(data.prefix(32), key: kcH, th: th))
+            }
+        }
+        func serverRig(_ blob: BlobStore) -> (Server, HostAuth, UInt16) {
+            let id = HostIdentity(key: hs)
+            let auth = HostAuth(identity: id, paired: try! PairedStore(blob), secrets: PairingSecrets())
+            let port = UInt16.random(in: 40000..<50000)
+            let srv = Server(port: port, width: 1280, height: 800, auth: auth, stats: Stats())
+            try! srv.start()
+            return (srv, auth, port)
+        }
+        // race: both peers hold the same secret, both confirms arrive back to back
+        let (srv, auth, port) = serverRig(MemoryBlobStore())
+        let secret = auth.secrets.issue()
+        let csA = V4.PrivateKey(), csB = V4.PrivateKey()
+        if let a = Peer(port: port, hsPub: hs.publicKey, cs: csA, secret: secret), let b = Peer(port: port, hsPub: hs.publicKey, cs: csB, secret: secret) {
+            a.sendConfirmNow(); b.sendConfirmNow()
+            let ra = a.readAll(), rb = b.readAll()
+            let confirms = [ra, rb].filter { $0.1 }.count
+            ok("server race: only one of two handshakes on one secret gets a host confirm", confirms == 1, "A \(ra) B \(rb)")
+            ok("server race: the loser receives 0 bytes", [ra, rb].contains { $0.0 == 0 }, "A \(ra) B \(rb)")
+            ok("server race: paired list has exactly 1 entry", auth.paired.list.count == 1, "\(auth.paired.list.count)")
+            let winner = ra.1 ? csA : csB
+            ok("server race: the stored key is the winner's", auth.paired.contains(winner.publicKey.x963Representation))
+        } else { ok("server race: peers connect and get the host hello", false) }
+        srv.stop()
+        // commit failure (Keychain write throws): no host confirm, nothing stored, secret not reusable
+        let flaky = FlakyBlob()
+        let (srv2, auth2, port2) = serverRig(flaky)
+        flaky.failWrites = true
+        let sec2 = auth2.secrets.issue()
+        if let p = Peer(port: port2, hsPub: hs.publicKey, cs: V4.PrivateKey(), secret: sec2, sendConfirm: true) {
+            let r = p.readAll()
+            ok("server commit failure: no host confirm and nothing sent", r.0 == 0, "\(r)")
+            ok("server commit failure: nothing stored", auth2.paired.list.isEmpty && flaky.data == nil)
+        } else { ok("server commit failure: peer connects", false) }
+        srv2.stop()
+        // full paired list: no host confirm
+        let (srv3, auth3, port3) = serverRig(MemoryBlobStore())
+        for i in 0..<PairedStore.maxClients { _ = try? auth3.paired.add(key: fixedKey(UInt8(i + 1)).publicKey.x963Representation, label: "\(i)", now: Date()) }
+        let sec3 = auth3.secrets.issue()
+        let extra = V4.PrivateKey()
+        if let p = Peer(port: port3, hsPub: hs.publicKey, cs: extra, secret: sec3, sendConfirm: true) {
+            let r = p.readAll()
+            ok("server full list: no host confirm and nothing sent", r.0 == 0, "\(r)")
+            ok("server full list: list unchanged at \(PairedStore.maxClients), key not stored", auth3.paired.list.count == PairedStore.maxClients && !auth3.paired.contains(extra.publicKey.x963Representation))
+        } else { ok("server full list: peer connects", false) }
+        srv3.stop()
+        Thread.sleep(forTimeInterval: 0.4)
     }
     return failures
 }

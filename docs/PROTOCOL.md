@@ -30,13 +30,16 @@ HMAC-SHA256, AES-256-GCM, SHA-256.
 5. `okm = HKDF-SHA256(salt = th, ikm, info = "sparepane v4", L = 128)` = `k_c2h (32) ‖ k_h2c (32) ‖ kc_c (32) ‖ kc_h (32)`.
 6. **C→H confirm (32 bytes):** `HMAC-SHA256(kc_c, th)`. The host verifies it in constant time and then authorizes:
    - mode 0: `cs` must be in the paired list;
-   - mode 1: the confirm must verify under one of the host's currently valid pairing secrets (the host tries each active secret);
-     on success the secret is burned and `cs` is stored, once, atomically.
+   - mode 1: the confirm must verify under one of the host's currently valid pairing secrets (the host tries each active secret).
    Any failure: the host closes the connection and sends nothing else.
-7. **H→C confirm (32 bytes):** `HMAC-SHA256(kc_h, th)`. The client accepts only if it verifies; that proves the host holds the
-   pinned `hs` (and the pairing secret in mode 1). On failure the client closes.
-8. The host makes the connection the current client (replacing a previous one) only after step 6 and 7 are done (and, in mode 1, the
-   pairing commit succeeded).
+   **Commit (mode 1):** before anything else is sent, the host checks the connection is still live (not evicted, host not stopped), burns
+   the secret (exactly one connection can win it) and stores `cs` in the paired list. If any of that fails (secret already used by a
+   racing connection or expired, paired list full, Keychain write failed or denied, connection evicted), the host closes the connection
+   **without sending the host confirm or anything else**. The secret is burned even if storing then fails: pair again with a new one.
+7. **H→C confirm (32 bytes):** `HMAC-SHA256(kc_h, th)`, written only after step 6 and its commit succeeded (so a tablet that received it
+   is guaranteed to be remembered by the host). The client accepts only if it verifies; that proves the host holds the pinned `hs` (and
+   the pairing secret in mode 1). On failure the client closes.
+8. The host makes the connection the current client (replacing a previous one) only after steps 6 and 7 are done.
 
 The whole handshake (steps 1 to 6) must complete within **3 s** of the connection (hello deadline); the host holds at most 8
 unauthenticated connections and evicts the oldest when a ninth arrives.
@@ -56,7 +59,7 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
 - **One v3 packet per record** (plaintext). The first host record is the v3 hello `"TDSP"`, u16 3, u16 stream width, u16 stream
   height. Then video (types 1, 2), cursor position (3), cursor image (4). Client records: touch (type 10, exactly 8 bytes) and keyframe
   request (type 11, exactly 1 byte).
-- Limits: the host accepts client records of 17 to 1024 bytes (ciphertext + tag) and sends records of at most 16 MiB + 16; a client
+- Limits: the host accepts client records of 17 to 1024 bytes (ciphertext + tag) and sends records of at most 16 MiB including the tag (`length ≤ 16 777 216`); a client
   should apply its own bound before allocating. A failed tag, a bad length, an unknown or ill-formed packet closes that connection
   (only that one). The counter must never wrap: at 2^64 − 1 the connection is closed.
 
@@ -67,10 +70,13 @@ sparepane://pair?v=4&h=<IPv4>&p=<port>&n=<name>&k=<hs, base64url>&s=<secret, bas
 ```
 
 `k` is the 65-byte host key, `s` the 32-byte one-time secret (base64url without padding); `n` is the percent-encoded Mac name.
-Over USB (`run.sh` with `TD_PAIR=1`) `h = 127.0.0.1`, `p = 7070`, delivered with
-`adb shell am start -a android.intent.action.VIEW -d '<uri>' -n dev.tablet.display/.MainActivity`. The secret is single use, expires
-5 minutes after the host issued it, lives only in host memory, and is printed only by `TD_PAIR=1` (or written 0600 to `TD_PAIR_FILE`).
-After pairing, the tablet connects in mode 0 and no secret is needed.
+Over USB (`./run.sh --pair`, or the menu app) `h = 127.0.0.1`, `p = 7070`, delivered as a **string extra**, not as intent data:
+`adb shell am start -n dev.tablet.display/.MainActivity --es pairing_uri '<uri>'` (intent data is logged by ActivityTaskManager,
+extras are not). The app takes the extra, or the data of a `VIEW sparepane://pair?...` intent (the QR scanner path), only from a
+genuinely new launch or `onNewIntent` (never from a recreated activity or a Recents relaunch), and removes it from the intent after use.
+`run.sh` requests a secret only with `--pair`. The secret is single use, expires 5 minutes after the host issued it, lives only in host
+memory, and is printed only by `TD_PAIR=1` (or written 0600 to `TD_PAIR_FILE`). After pairing, the tablet connects in mode 0 and no
+secret is needed.
 
 ## Trust model
 
@@ -92,10 +98,14 @@ After pairing, the tablet connects in mode 0 and no secret is needed.
 ## Host storage (Mac)
 
 - Identity `hs`: one login-Keychain generic-password item (service `dev.sparepane.host`, account `identity-p256`, the 32-byte private
-  scalar, accessible after first unlock, this device only), created on the first run. An unreadable stored value is an error, never
-  replaced (that would unpair every tablet).
+  scalar), created on the first run. An unreadable stored value is an error, never replaced (that would unpair every tablet).
+  **Protection actually applied:** the macOS legacy login keychain ignores `kSecAttrAccessible`, so the "after first unlock / this
+  device only" attribute is *not* applied there (the code sets it, but it has no effect on this keychain). What protects the item is the
+  legacy ACL: the creating app can read it silently, any other process needs the user's approval.
+  **If the identity item is deleted** (or the keychain reset), the next run generates a new `hs`. Every tablet pinned the old key, so
+  they all fail closed (the host confirm cannot verify under the old pin): each tablet must be paired again with a new URI.
 - Paired tablets: one Keychain item (account `paired-clients`), JSON `{version, clients: [{label, key (base64url), paired (ISO-8601)}]}`,
-  at most 16. A public key list is not secret, but its **integrity** decides who may inject input into the Mac; the Keychain item's ACL
+  at most 16. A public key list is not secret, but its **integrity** decides who may inject input into the Mac; the Keychain item's (legacy) ACL
   makes another process ask the user before it can modify it, which a file under `~/Library/Application Support` could not.
   A read error (locked or denied Keychain) stops the host instead of starting with an empty or overwritten list.
 
