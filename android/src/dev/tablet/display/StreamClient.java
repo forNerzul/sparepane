@@ -54,7 +54,7 @@ public class StreamClient {
     private volatile int streamW, streamH;
     private volatile int rejects;          // consecutive refusals of a MODE 0 handshake
     private final Object lock = new Object();
-    private byte[] lastSecret;             // secret of the latest URI taken (guarded by lock); memory only
+    private byte[] lastSecretHash;         // SHA-256 of the latest URI's secret, for the duplicate check only (guarded by lock)
     private PairingUri sessionUri;         // the URI the current session was started with (guarded by lock)
     private volatile PairingUri pending;   // in memory only; never persisted or logged
     private volatile long pendingSinceMs;
@@ -79,8 +79,12 @@ public class StreamClient {
         synchronized (lock) {
             // The same URI delivered twice (e.g. a cold launch while the screen was off, then again): the secret is single
             // use, so the second copy could only fail; keep the attempt in flight (or its result) instead of restarting it.
-            if (lastSecret != null && MessageDigest.isEqual(lastSecret, uri.secret())) return;
-            lastSecret = uri.secret();
+            byte[] hash = secretHash(uri);
+            if (lastSecretHash != null && MessageDigest.isEqual(lastSecretHash, hash)) {
+                uri.wipe();
+                return;
+            }
+            lastSecretHash = hash;
             pending = uri;
             pendingSinceMs = System.currentTimeMillis();
             failure = null;
@@ -90,6 +94,20 @@ public class StreamClient {
             if (socket != null && sessionUri != uri) closeSocket();
         }
         listener.onStatusChanged();
+    }
+
+    private static byte[] secretHash(PairingUri uri) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(uri.secret());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Ends a pairing attempt: drops it from `pending` and zeroes the raw secret (only the hash is kept, for the duplicate check). */
+    private void finishPending(PairingUri uri) {
+        if (pending == uri) pending = null;
+        uri.wipe();
     }
 
     /** A URI arrived but did not validate: nothing is stored; say so. */
@@ -158,7 +176,8 @@ public class StreamClient {
             try {
                 PairingUri p = pending;
                 if (p != null && System.currentTimeMillis() - pendingSinceMs > PAIRING_VALIDITY_MS) {
-                    pending = null;
+                    finishPending(p);
+                    synchronized (lock) { lastSecretHash = null; }   // a dead link may be delivered again
                     failure = "the pairing code expired";
                     listener.onStatusChanged();
                 } else if (p != null || pairedName != null) {
@@ -212,12 +231,13 @@ public class StreamClient {
                 throw new IOException("handshake setup failed: " + e.getMessage());
             }
             s.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
-            boolean sentConfirm = false;
+            boolean sentConfirm = false, gotHostHello = false;
             try {
                 out.write(hs.clientHello());
                 out.flush();
                 byte[] hostHello = new byte[V4.HOST_HELLO_LEN];
                 in.readFully(hostHello);
+                gotHostHello = true;
                 hs.onHostHello(hostHello);
                 out.write(hs.clientConfirm());
                 out.flush();
@@ -233,8 +253,10 @@ public class StreamClient {
             } catch (SocketTimeoutException e) {
                 throw e;   // slow network, not a refusal: keep the state and retry
             } catch (IOException e) {
-                // Closed (EOF/reset) before the host's confirm: the host refused us and sent nothing else.
-                if (running) handshakeFailed(uri, "the Mac refused the pairing code (expired, already used, or another Mac)");
+                // Closed (EOF/reset) before the host's confirm. Before its hello: nobody is serving (adb reverse is up, the host
+                // is not listening, or it is restarting); nothing was refused and no secret was spent, so keep the state and
+                // retry. After its hello: the host refused us and sent nothing else.
+                if (running && gotHostHello) handshakeFailed(uri, "the Mac refused the pairing code (expired, already used, or another Mac)");
                 throw e;
             } catch (GeneralSecurityException e) {
                 handshakeFailed(uri, "cryptographic error");
@@ -251,7 +273,7 @@ public class StreamClient {
                     throw e;
                 }
                 pairedName = uri.name;
-                if (pending == uri) pending = null;
+                finishPending(uri);
                 failure = null;
                 Log.i(TAG, "paired with " + hostName);
                 listener.onStatusChanged();
@@ -290,7 +312,7 @@ public class StreamClient {
     /** A refused handshake: mode 1 ends the pairing attempt (the secret is single use); mode 0 counts toward the hint. */
     private void handshakeFailed(PairingUri uri, String reason) {
         if (uri != null) {
-            if (pending == uri) pending = null;
+            finishPending(uri);
             failure = reason;
             Log.i(TAG, "pairing failed: " + reason);
         } else if (++rejects == REJECTS_BEFORE_HINT) {

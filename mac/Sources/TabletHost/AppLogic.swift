@@ -92,13 +92,13 @@ struct UsbPairingBook {
 }
 
 let tabletPackage = "dev.tablet.display"
-/// `adb` arguments that open the tablet app. The pairing URI goes as the string extra `pairing_uri` (never as intent data, which
-/// ActivityTaskManager logs). It is wrapped in single quotes for the device shell (base64url / percent-encoded text, so only '&'
-/// needs them). Never log these arguments when a URI is present.
+/// `adb` arguments that open the tablet app. Pairing goes to `PairingReceiverActivity`, which the tablet protects with
+/// android:permission=DUMP (held by adb's shell user, not by apps): MainActivity (launcher) ignores pairing data. The URI is the string extra
+/// `pairing_uri` (never intent data, which ActivityTaskManager logs), wrapped in single quotes for the device shell (base64url /
+/// percent-encoded text, so only '&' needs them). Never log these arguments when a URI is present.
 func amStartArgs(serial: String, pairingURI: String?) -> [String] {
-    var a = ["-s", serial, "shell", "am", "start", "-n", "\(tabletPackage)/.MainActivity"]
-    if let uri = pairingURI { a += ["--es", "pairing_uri", "'\(uri)'"] }
-    return a
+    guard let uri = pairingURI else { return ["-s", serial, "shell", "am", "start", "-n", "\(tabletPackage)/.MainActivity"] }
+    return ["-s", serial, "shell", "am", "start", "-n", "\(tabletPackage)/.PairingReceiverActivity", "--es", "pairing_uri", "'\(uri)'"]
 }
 func formatRemaining(_ seconds: TimeInterval) -> String {
     let s = max(0, Int(seconds.rounded(.up)))

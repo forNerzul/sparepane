@@ -12,8 +12,8 @@ import java.util.regex.Pattern;
 
 /**
  * A validated pairing URI (S4): {@code sparepane://pair?v=4&h=<IPv4>&p=<port>&n=<name>&k=<hs>&s=<secret>}.
- * Parsing is strict: exact scheme/authority, only the known keys (each once), version 4, base64url without padding,
- * a 65-byte key that is on the curve, a 32-byte secret, a dotted-quad IPv4 and a decimal port. Never logs or prints
+ * Parsing is strict: exact (case-sensitive) scheme/authority, no fragment, only the known keys (each once), version 4, base64url without padding,
+ * a 65-byte key that is on the curve, a 32-byte secret, a dotted-quad unicast IPv4 without leading zeros and a decimal port without leading zeros. Never logs or prints
  * the secret ({@link #toString()} hides it).
  */
 public final class PairingUri {
@@ -21,7 +21,7 @@ public final class PairingUri {
     public static final int MAX_LENGTH = 600;
     private static final Pattern IPV4 = Pattern.compile("(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
     private static final Pattern B64URL = Pattern.compile("[A-Za-z0-9_-]+");
-    private static final Pattern DIGITS = Pattern.compile("[0-9]{1,5}");
+    private static final Pattern DIGITS = Pattern.compile("[1-9][0-9]{0,4}");
 
     public final String host;
     public final int port;
@@ -35,6 +35,9 @@ public final class PairingUri {
 
     /** A copy of the one-time secret (32 bytes). */
     public byte[] secret() { return secret.clone(); }
+
+    /** Zeroes the stored secret once pairing is over (the host key and name stay). */
+    public void wipe() { java.util.Arrays.fill(secret, (byte) 0); }
 
     @Override
     public String toString() { return "PairingUri[" + host + ":" + port + ", " + name + ", secret hidden]"; }
@@ -61,7 +64,7 @@ public final class PairingUri {
             }
         }
         if (!"4".equals(v) || h == null || p == null || k == null || s == null) return null;
-        if (!IPV4.matcher(h).matches() || !DIGITS.matcher(p).matches()) return null;
+        if (!IPV4.matcher(h).matches() || !DIGITS.matcher(p).matches() || !isUnicastHost(h)) return null;
         int port = Integer.parseInt(p);
         if (port < 1 || port > 65535) return null;
         byte[] key = b64(k, 65), secret = b64(s, 32);
@@ -69,6 +72,12 @@ public final class PairingUri {
         String name = n == null ? "Mac" : decodeName(n);
         if (name == null) return null;
         return new PairingUri(h, port, name.isEmpty() ? "Mac" : name, key, secret);
+    }
+
+    /** First octet 1..223: not 0.0.0.0/8 ("this host"), multicast (224/4), reserved (240/4) or the limited broadcast. */
+    private static boolean isUnicastHost(String h) {
+        int first = Integer.parseInt(h.substring(0, h.indexOf('.')));
+        return first >= 1 && first <= 223;
     }
 
     private static byte[] b64(String s, int len) {
@@ -92,7 +101,7 @@ public final class PairingUri {
                 if (hi < 0 || lo < 0) return null;
                 out.write(hi * 16 + lo);
                 i += 2;
-            } else if (c > 0x7e || c < 0x21) {
+            } else if (c > 0x7e || c < 0x21 || c == '#' || c == '?') {
                 return null;     // must be percent-encoded
             } else {
                 out.write(c);

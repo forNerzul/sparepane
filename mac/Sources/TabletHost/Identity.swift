@@ -213,10 +213,24 @@ final class PairingSecrets {
 }
 
 enum PairingURI {
+    /// The tablet accepts a name of at most 64 bytes once decoded.
+    static let maxNameBytes = 64
+
+    /// The longest prefix of `s` (whole characters) whose UTF-8 encoding is at most `maxBytes` bytes.
+    static func truncatedUTF8(_ s: String, maxBytes: Int) -> String {
+        var out = "", used = 0
+        for ch in s {
+            let n = String(ch).utf8.count
+            if used + n > maxBytes { break }
+            out.append(ch); used += n
+        }
+        return out
+    }
+
     /// sparepane://pair?v=4&h=<host>&p=<port>&n=<name>&k=<host key>&s=<secret> (S4)
     static func make(host: String, port: UInt16, name: String, hostKey: Data, secret: Data) -> String {
         var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
-        let n = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let n = truncatedUTF8(name, maxBytes: maxNameBytes).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
         return "sparepane://pair?v=4&h=\(host)&p=\(port)&n=\(n)&k=\(base64url(hostKey))&s=\(base64url(secret))"
     }
 }

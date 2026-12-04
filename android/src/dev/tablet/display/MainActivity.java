@@ -50,10 +50,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int panelH = Math.min(dm.widthPixels, dm.heightPixels);
 
         client = new StreamClient(panelW, panelH, new PairingStore(getFilesDir()), this);
-        // A recreated activity (process death / config change) or a relaunch from Recents gets the ORIGINAL launch
-        // intent again: its token may be older than the stored one, so only a genuinely new launch may apply it.
-        boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-        applyPairingIntent(savedInstanceState == null && !fromHistory ? getIntent() : null);
+        takePairing();
         updateStatusText();
         decoder = new VideoDecoder(client);
         client.setDecoder(decoder);
@@ -65,39 +62,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        applyPairingIntent(intent);
+        takePairing();
         updateStatusText();
     }
 
-    static final String EXTRA_PAIRING_URI = "pairing_uri";
-
     /**
-     * Takes a pairing URI from the launching intent: the string extra `pairing_uri` (`am start --es pairing_uri '<uri>'`, from
-     * run.sh and the menu app: extras are not logged by ActivityTaskManager) or the data of a VIEW sparepane://pair?... intent
-     * (the QR scanner, later). Strictly validated; held in memory until pairing succeeds or fails; the secret is never logged.
-     * Both are dropped from the intent after use so a recreate or Recents relaunch cannot replay them. Callers apply the same
-     * new-launch / onNewIntent rules to both paths (see onCreate).
+     * Applies a pairing link handed over by PairingReceiverActivity through PairingInbox (in-process, validated, once). This
+     * activity is exported (launcher), so it deliberately reads NO pairing data or extras from its own intent: any app can
+     * send those. The secret is never logged.
      */
-    private void applyPairingIntent(Intent intent) {
-        if (intent == null) return;
-        String raw = null;
-        boolean has = false;
-        if (intent.hasExtra(EXTRA_PAIRING_URI)) {
-            has = true;
-            raw = intent.getStringExtra(EXTRA_PAIRING_URI);   // null when it is not a String
-            intent.removeExtra(EXTRA_PAIRING_URI);
-        }
-        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            if (raw == null) raw = intent.getDataString();
-            has = true;
-            intent.setData(null);
-        }
-        if (!has) return;
-        setIntent(intent);
-        if (raw == null || !raw.startsWith("sparepane:")) return;
-        PairingUri uri = PairingUri.parse(raw);
-        if (uri == null) client.rejectPairingUri();
-        else client.setPairingUri(uri);
+    private void takePairing() {
+        PairingInbox.Item item = PairingInbox.take();
+        if (item == null) return;
+        if (item.uri == null) client.rejectPairingUri();
+        else client.setPairingUri(item.uri);
     }
 
     private void updateStatusText() {

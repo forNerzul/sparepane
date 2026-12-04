@@ -89,7 +89,7 @@ done
 lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 \
     || die "host did not start; see $LOG and the $TERMINAL_APP window (permissions?)"
 
-# 8. Wake the tablet and open the app (with --pair: the pairing URI as the `pairing_uri` string extra; an already paired app ignores
+# 8. Wake the tablet and open the app (with --pair: the pairing URI as the `pairing_uri` string extra of the protected PairingReceiverActivity; an already paired app ignores
 #    a spare secret). The app streams only while visible, so the screen must be on and unlocked before it starts.
 "$ADB" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 "$ADB" shell wm dismiss-keyguard >/dev/null 2>&1 || true
@@ -100,7 +100,7 @@ if [ "$PAIR" = 1 ]; then
     URI="$(cat "$PAIR_FILE")"
     case "$URI" in 'sparepane://pair?v=4&'*) ;; *) die "unexpected pairing URI from the host" ;; esac
     # One argument for the device shell: the URI is base64url / percent-encoded text, so only '&' needs the single quotes.
-    "$ADB" shell am start -n "$PACKAGE/.MainActivity" --es pairing_uri "'$URI'" >/dev/null
+    "$ADB" shell am start -n "$PACKAGE/.PairingReceiverActivity" --es pairing_uri "'$URI'" >/dev/null
     rm -f "$PAIR_FILE"
 else
     "$ADB" shell am start -n "$PACKAGE/.MainActivity" >/dev/null

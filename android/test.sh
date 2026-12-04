@@ -13,5 +13,5 @@ trap 'rm -rf "$OUT"' EXIT
 
 D=src/dev/tablet/display
 "$JAVA_BIN/javac" --release 11 -nowarn -d "$OUT" \
-    $D/V4.java $D/PairingUri.java $D/PairingStore.java test/dev/tablet/display/V4Test.java
+    $D/V4.java $D/PairingUri.java $D/PairingStore.java $D/PairingInbox.java test/dev/tablet/display/V4Test.java
 "$JAVA_BIN/java" -cp "$OUT" dev.tablet.display.V4Test ../docs/protocol-v4-vectors.json

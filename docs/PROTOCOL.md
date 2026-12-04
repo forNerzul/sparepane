@@ -70,10 +70,30 @@ sparepane://pair?v=4&h=<IPv4>&p=<port>&n=<name>&k=<hs, base64url>&s=<secret, bas
 ```
 
 `k` is the 65-byte host key, `s` the 32-byte one-time secret (base64url without padding); `n` is the percent-encoded Mac name.
-Over USB (`./run.sh --pair`, or the menu app) `h = 127.0.0.1`, `p = 7070`, delivered as a **string extra**, not as intent data:
-`adb shell am start -n dev.tablet.display/.MainActivity --es pairing_uri '<uri>'` (intent data is logged by ActivityTaskManager,
-extras are not). The app takes the extra, or the data of a `VIEW sparepane://pair?...` intent (the QR scanner path), only from a
-genuinely new launch or `onNewIntent` (never from a recreated activity or a Recents relaunch), and removes it from the intent after use.
+Over USB (`./run.sh --pair`, or the menu app) `h = 127.0.0.1`, `p = 7070`, delivered to the protected pairing component as a
+**string extra**, not as intent data:
+`adb shell am start -n dev.tablet.display/.PairingReceiverActivity --es pairing_uri '<uri>'` (intent data is logged by
+ActivityTaskManager, extras are not).
+
+**Who can deliver a link (tablet).** `MainActivity` is the launcher and therefore exported: any app can start it with any data or
+extra, so it reads **no** pairing data or extras from its intent. The only entry for links from outside is
+`PairingReceiverActivity` (no UI, no intent filter), declared with `android:permission="android.permission.DUMP"`. DUMP is
+`signature|privileged|development`: the adb shell user holds it, ordinary apps are never granted it, so the system refuses
+`startActivity` to that component for them (SecurityException). The receiver validates the link (`PairingUri`, strict), hands it to
+the in-process `PairingInbox` (memory only, delivered once to `MainActivity`, dropped after 5 minutes), starts `MainActivity` without
+any pairing data and finishes; the extra/data is removed from its intent after use. A recreated or Recents-relaunched receiver
+ignores the original intent. The QR scanner (T4) is in-app and calls `PairingInbox.offer` directly. The tablet never logs the secret
+and, once pairing ends, zeroes the raw secret and keeps only a SHA-256 of it to ignore a duplicate delivery of the same link; a
+connection that is closed before the host's hello (adb reverse up, host not listening) is not a refusal: the link stays pending and
+the tablet retries until it expires.
+
+**Link validation (tablet).** Exact, case-sensitive `sparepane://pair?`; no fragment; each of `v h p n k s` at most once and no empty
+or unknown pairs; `v` is exactly `4`; `h` is a dotted-quad unicast IPv4 (first octet 1 to 223, no leading zeros, so not `0.x.x.x`,
+multicast, reserved or `255.255.255.255`); `p` is 1 to 65535 without leading zeros; `n` is percent-encoded UTF-8, at most 64 bytes
+decoded (the Mac truncates the Mac name to 64 bytes on a character boundary), no control characters, `#` or `?`; `k` an on-curve
+65-byte point; `s` 32 bytes, base64url without padding. The tablet's stored identity must satisfy public key = scalar·G, otherwise it
+is regenerated (and the pin dropped).
+
 `run.sh` requests a secret only with `--pair`. The secret is single use, expires 5 minutes after the host issued it, lives only in host
 memory, and is printed only by `TD_PAIR=1` (or written 0600 to `TD_PAIR_FILE`). After pairing, the tablet connects in mode 0 and no
 secret is needed.
@@ -86,6 +106,10 @@ secret is needed.
 - **The host proves itself** to the tablet by the H→C confirm, which needs `hs`. A man in the middle without `hs` cannot produce it,
   including during pairing, because the URI carries `hs` (an attacker who cannot see the URI cannot impersonate the host). In mode 1 the
   secret is also mixed into `ikm`, so a client without it cannot pass the host's check even though `cs` is arbitrary.
+- **Who can deliver a pairing link:** adb on a USB-authorized Mac (the shell user holds DUMP, and the user authorized that Mac's key on the
+  tablet), or the user scanning the QR on the Mac with the tablet's camera. Other apps on the tablet cannot: the receiver is
+  permission-protected and `MainActivity` ignores links. This matters because a link names the host key to trust and the secret that
+  admits the tablet; a link from an attacker would pin the attacker's key (and, once the tablet honours `h`/`p`, point it anywhere).
 - **Pairing is only as private as the URI:** whoever sees the URI (QR on screen, `adb` command line) within its 5 minutes can pair
   once. That is the intended pairing action; unpair from the host's paired list.
 - **Forward secrecy** from `ce`/`he` (the static keys alone do not decrypt past sessions). Replay of a recorded handshake fails: the

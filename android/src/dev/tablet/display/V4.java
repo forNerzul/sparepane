@@ -73,12 +73,43 @@ public final class V4 {
         return new Key(sk, encodePoint(pk.getW()), fixed(sk.getS(), 32));
     }
 
-    /** Rebuilds a key from its stored scalar and public point (the point must be on the curve). */
+    private static final BigInteger GX = new BigInteger("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", 16);
+    private static final BigInteger GY = new BigInteger("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", 16);
+
+    /** Affine addition on P-256 (a = -3); null is the point at infinity. */
+    private static BigInteger[] add(BigInteger[] p, BigInteger[] q) {
+        if (p == null) return q;
+        if (q == null) return p;
+        BigInteger lambda;
+        if (p[0].equals(q[0])) {
+            if (!p[1].equals(q[1]) || p[1].signum() == 0) return null;
+            lambda = p[0].multiply(p[0]).multiply(BigInteger.valueOf(3)).subtract(BigInteger.valueOf(3))
+                    .multiply(p[1].shiftLeft(1).modInverse(P)).mod(P);
+        } else {
+            lambda = q[1].subtract(p[1]).multiply(q[0].subtract(p[0]).mod(P).modInverse(P)).mod(P);
+        }
+        BigInteger x = lambda.multiply(lambda).subtract(p[0]).subtract(q[0]).mod(P);
+        BigInteger y = lambda.multiply(p[0].subtract(x)).subtract(p[1]).mod(P);
+        return new BigInteger[] {x, y};
+    }
+
+    /** scalar * G as a 65-byte uncompressed point (scalar in [1, N-1]). Not constant time: used only to check our own stored key. */
+    static byte[] publicFromScalar(BigInteger s) {
+        BigInteger[] acc = null, base = {GX, GY};
+        for (int i = 0; i < s.bitLength(); i++) {
+            if (s.testBit(i)) acc = add(acc, base);
+            base = add(base, base);
+        }
+        return encodePoint(new ECPoint(acc[0], acc[1]));
+    }
+
+    /** Rebuilds a key from its stored scalar and public point (the point must be on the curve and equal scalar*G). */
     public static Key keyFromScalar(byte[] scalar, byte[] pub) throws GeneralSecurityException {
         if (scalar == null || scalar.length != 32) throw new GeneralSecurityException("bad scalar length");
         BigInteger s = new BigInteger(1, scalar);
         if (s.signum() == 0 || s.compareTo(N) >= 0) throw new GeneralSecurityException("scalar out of range");
         decodePoint(pub);
+        if (!MessageDigest.isEqual(publicFromScalar(s), pub)) throw new GeneralSecurityException("public key does not match scalar");
         PrivateKey priv = KeyFactory.getInstance("EC").generatePrivate(new ECPrivateKeySpec(s, params()));
         return new Key(priv, pub.clone(), scalar.clone());
     }

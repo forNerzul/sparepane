@@ -21,12 +21,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Pairing URI (S4; not BROWSABLE, so web pages cannot trigger it): sparepane://pair?... from `am start -d` (USB) or the QR scanner. -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="sparepane" android:host="pair" />
-            </intent-filter>
         </activity>
+        <!-- The only entry point for pairing links (S4/S5), for adb: `am start -n dev.tablet.display/.PairingReceiverActivity` with the string extra pairing_uri.
+             android:permission makes the system refuse every caller without DUMP (granted to the adb shell user, not to ordinary
+             apps, since DUMP is signature|privileged|development). MainActivity is exported for the launcher and ignores pairing data.
+             No intent filter: nothing can reach it implicitly. -->
+        <activity
+            android:name=".PairingReceiverActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
     </application>
 </manifest>

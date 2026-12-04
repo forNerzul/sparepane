@@ -83,13 +83,27 @@ func selfTestApp() -> Int {
 
     eq("am: plain launch", amStartArgs(serial: "S", pairingURI: nil),
        ["-s", "S", "shell", "am", "start", "-n", "dev.tablet.display/.MainActivity"])
-    eq("am: pairing launch passes the URI as a quoted string extra, not as data", amStartArgs(serial: "S", pairingURI: "sparepane://pair?v=4&h=127.0.0.1"),
-       ["-s", "S", "shell", "am", "start", "-n", "dev.tablet.display/.MainActivity", "--es", "pairing_uri", "'sparepane://pair?v=4&h=127.0.0.1'"])
+    eq("am: pairing launch goes to the protected PairingReceiverActivity as a quoted string extra, not as data", amStartArgs(serial: "S", pairingURI: "sparepane://pair?v=4&h=127.0.0.1"),
+       ["-s", "S", "shell", "am", "start", "-n", "dev.tablet.display/.PairingReceiverActivity", "--es", "pairing_uri", "'sparepane://pair?v=4&h=127.0.0.1'"])
 
     eq("time: 300 s", formatRemaining(300), "5:00")
     eq("time: 59.2 s rounds up", formatRemaining(59.2), "1:00")
     eq("time: 9 s", formatRemaining(9), "0:09")
     eq("time: negative clamps", formatRemaining(-4), "0:00")
+
+    // The tablet decodes `n` to at most 64 UTF-8 bytes: long / multi-byte names are cut on a character boundary.
+    func decodedName(_ name: String) -> String? {
+        let u = PairingURI.make(host: "127.0.0.1", port: 7070, name: name, hostKey: Data(repeating: 4, count: 65), secret: Data(repeating: 9, count: 32))
+        guard let q = u.range(of: "&n=")?.upperBound, let e = u[q...].firstIndex(of: "&") else { return nil }
+        return String(u[q..<e]).removingPercentEncoding
+    }
+    eq("name: short name unchanged", decodedName("Robert's Mac"), "Robert's Mac")
+    eq("name: 64 ASCII bytes kept", decodedName(String(repeating: "a", count: 64))?.utf8.count, 64)
+    eq("name: 100 ASCII bytes cut to 64", decodedName(String(repeating: "a", count: 100))?.utf8.count, 64)
+    let wide = String(repeating: "é", count: 40)   // 80 bytes
+    eq("name: multi-byte cut at a character (32 x 2 bytes)", decodedName(wide), String(repeating: "é", count: 32))
+    eq("name: 3-byte characters never split", decodedName(String(repeating: "日", count: 30))?.utf8.count, 63)
+    eq("name: emoji never split", decodedName(String(repeating: "👩‍👩‍👧", count: 5)) ?? "", String(repeating: "👩‍👩‍👧", count: 3))
 
     // QR: the image decodes back to exactly the pairing URI (CoreImage detector as an independent decoder).
     let uri = PairingURI.make(host: "127.0.0.1", port: 7070, name: "My Mac", hostKey: Data(repeating: 4, count: 65), secret: Data(repeating: 9, count: 32))
@@ -144,7 +158,7 @@ func selfTestApp() -> Int {
     let order = ["reverse tcp:7099 tcp:7099", "dumpsys package dev.tablet.display", "install -r", "KEYCODE_WAKEUP", "wm dismiss-keyguard", "am start", "reverse --remove tcp:7099"].map(idx)
     eq("usb: steps happen in order (reverse, version check, install, wake, keyguard, start, remove on stop)", order, order.sorted())
     eq("usb: every step ran", order.contains(-1), false)
-    eq("usb: unpaired tablet gets the URI as the pairing_uri extra", cmds.contains { $0.contains("-n dev.tablet.display/.MainActivity --es pairing_uri 'sparepane://pair?v=4&h=127.0.0.1&p=7099&n=T&k=K&s=S'") }, true)
+    eq("usb: unpaired tablet gets the URI as the pairing_uri extra of the protected receiver", cmds.contains { $0.contains("-n dev.tablet.display/.PairingReceiverActivity --es pairing_uri 'sparepane://pair?v=4&h=127.0.0.1&p=7099&n=T&k=K&s=S'") }, true)
     eq("usb: the URI is never intent data", cmds.contains { $0.contains(" -d ") || $0.contains("android.intent.action.VIEW") }, false)
     eq("usb: nothing destructive (no uninstall/clear)", cmds.contains { $0.contains("uninstall") || $0.contains("pm clear") }, false)
     eq("usb: installed build is remembered per serial", defs.string(forKey: "apkSha.FAKE1"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")

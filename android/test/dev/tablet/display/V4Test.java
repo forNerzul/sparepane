@@ -174,12 +174,54 @@ public class V4Test {
                 unhex("f0f1f2f3f4f5f6f7f8f9"), 42);
         eq("RFC 5869 HKDF test case 1", "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", okm1);
 
+        regressionTests(width, height, ce, cs, hsPub, goodHello);
         pairingUriTests(hsPub);
         storeTests();
+        inboxTests(hsPub);
 
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
         System.out.println("OK");
+    }
+
+    /** Verifier regressions (e92e9a0 review): counter exhaustion, record bound, degenerate host key, scalar/point mismatch. */
+    static void regressionTests(int width, int height, V4.Key ce, V4.Key cs, byte[] hsPub, byte[] goodHello) throws Exception {
+        byte[] aes = new byte[32];
+        V4.Records r = new V4.Records(aes, "H2C\0");
+        java.lang.reflect.Field f = V4.Records.class.getDeclaredField("counter");
+        f.setAccessible(true);
+        f.setLong(r, -1L);   // 2^64 - 1
+        throwsAny("seal at counter 2^64-1 rejected", () -> r.seal(new byte[1]));
+        throwsAny("open at counter 2^64-1 rejected", () -> r.open(new byte[32]));
+        check("counter did not wrap", r.counter() == -1L);
+        V4.Records r2 = new V4.Records(aes, "H2C\0");
+        f.setLong(r2, -2L);   // 2^64 - 2: the last usable record, then exhausted
+        r2.seal(new byte[1]);
+        throwsAny("seal after the last counter value rejected", () -> r2.seal(new byte[1]));
+        throwsAny("record longer than MAX_RECORD rejected", () -> new V4.Records(aes, "H2C\0").open(new byte[V4.MAX_RECORD + 1]));
+
+        byte[] zeroHe = goodHello.clone();
+        Arrays.fill(zeroHe, 7, 71, (byte) 0);   // he = 04 || 0^64
+        V4.Handshake hz = new V4.Handshake(width, height, 0, ce, cs, hsPub, null);
+        hz.clientHello();
+        throwsAny("host hello with he = 04||0^64 rejected", () -> hz.onHostHello(zeroHe));
+
+        // Stored identity whose public key is not scalar*G.
+        throwsAny("keyFromScalar rejects a pub that is not scalar*G", () -> V4.keyFromScalar(ce.scalar, cs.pub));
+        V4.Key again = V4.keyFromScalar(ce.scalar, ce.pub);
+        check("keyFromScalar accepts the matching pub", Arrays.equals(again.pub, ce.pub));
+        File dir = Files.createTempDirectory("sparepane-mismatch").toFile();
+        try {
+            byte[] raw = concat(ce.scalar, cs.pub);   // valid point, wrong scalar
+            Files.write(new File(dir, "identity.p256").toPath(), raw);
+            PairingStore st = new PairingStore(dir);
+            V4.Key got = st.identity();
+            check("mismatched identity is regenerated", !Arrays.equals(got.pub, cs.pub) && !Arrays.equals(got.scalar, ce.scalar));
+            check("regenerated identity is consistent", V4.keyFromScalar(got.scalar, got.pub) != null);
+            check("regenerated identity is persisted", Arrays.equals(new PairingStore(dir).identity().pub, got.pub));
+        } finally {
+            deleteTree(dir);
+        }
     }
 
     static byte[] offCurve(byte[] p) { byte[] q = p.clone(); q[64] ^= 1; return q; }
@@ -247,10 +289,59 @@ public class V4Test {
             {"name control char", base + "&n=a%0Ab"},
             {"name raw space", base + "&n=a b"},
             {"name too long", base + "&n=" + "a".repeat(65)},
+            {"uppercase scheme", "SPAREPANE://pair?v=4&h=127.0.0.1&p=7070&k=" + k + "&s=" + sec},
+            {"mixed-case authority", "sparepane://Pair?v=4&h=127.0.0.1&p=7070&k=" + k + "&s=" + sec},
+            {"fragment", base + "#frag"},
+            {"fragment in name", base + "&n=a#b"},
+            {"trailing &", base + "&"},
+            {"leading &", "sparepane://pair?&v=4&h=127.0.0.1&p=7070&k=" + k + "&s=" + sec},
+            {"version 04", "sparepane://pair?v=04&h=127.0.0.1&p=7070&k=" + k + "&s=" + sec},
+            {"leading-zero octet", "sparepane://pair?v=4&h=127.0.0.01&p=7070&k=" + k + "&s=" + sec},
+            {"port with leading zero", "sparepane://pair?v=4&h=127.0.0.1&p=07070&k=" + k + "&s=" + sec},
+            {"port 00001", "sparepane://pair?v=4&h=127.0.0.1&p=00001&k=" + k + "&s=" + sec},
+            {"host 0.0.0.0", "sparepane://pair?v=4&h=0.0.0.0&p=7070&k=" + k + "&s=" + sec},
+            {"host 0.1.2.3", "sparepane://pair?v=4&h=0.1.2.3&p=7070&k=" + k + "&s=" + sec},
+            {"host broadcast", "sparepane://pair?v=4&h=255.255.255.255&p=7070&k=" + k + "&s=" + sec},
+            {"host multicast 224.0.0.1", "sparepane://pair?v=4&h=224.0.0.1&p=7070&k=" + k + "&s=" + sec},
+            {"host multicast 239.1.1.1", "sparepane://pair?v=4&h=239.1.1.1&p=7070&k=" + k + "&s=" + sec},
+            {"host reserved 240.0.0.1", "sparepane://pair?v=4&h=240.0.0.1&p=7070&k=" + k + "&s=" + sec},
             {"oversized", base + "&n=" + "a".repeat(700)},
         };
         for (String[] b : bad) check("URI rejected: " + b[0], PairingUri.parse(b[1]) == null);
         check("null URI rejected", PairingUri.parse(null) == null);
+        check("port 1 accepted", PairingUri.parse("sparepane://pair?v=4&h=127.0.0.1&p=1&k=" + k + "&s=" + sec) != null);
+        check("LAN host accepted", PairingUri.parse("sparepane://pair?v=4&h=192.168.0.255&p=7070&k=" + k + "&s=" + sec) != null);
+        check("host 223.255.255.254 accepted", PairingUri.parse("sparepane://pair?v=4&h=223.255.255.254&p=7070&k=" + k + "&s=" + sec) != null);
+    }
+
+    static void inboxTests(byte[] hsPub) {
+        byte[] secret = new byte[32];
+        for (int i = 0; i < 32; i++) secret[i] = (byte) (i + 9);
+        String good = "sparepane://pair?v=4&h=127.0.0.1&p=7070&k=" + b64(hsPub) + "&s=" + b64(secret);
+        check("inbox starts empty", PairingInbox.take(1000) == null);
+        PairingInbox.offer(good, 1000);
+        PairingInbox.Item i = PairingInbox.take(2000);
+        check("inbox hands out the validated URI", i != null && i.uri != null && Arrays.equals(i.uri.secret(), secret));
+        check("inbox delivers once", PairingInbox.take(2001) == null);
+        PairingInbox.offer("sparepane://pair?v=3", 1000);
+        PairingInbox.Item bad = PairingInbox.take(1001);
+        check("inbox reports an invalid link (uri null)", bad != null && bad.uri == null);
+        PairingInbox.offer(null, 1000);
+        PairingInbox.Item nul = PairingInbox.take(1001);
+        check("inbox reports a missing link as invalid", nul != null && nul.uri == null);
+        PairingInbox.offer(good, 1000);
+        check("inbox drops a link older than the TTL", PairingInbox.take(1000 + PairingInbox.TTL_MS + 1) == null);
+        PairingInbox.offer(good, 1000);
+        check("inbox keeps a link exactly at the TTL", PairingInbox.take(1000 + PairingInbox.TTL_MS) != null);
+        PairingInbox.offer(good, 5000);
+        check("inbox rejects a clock that went backwards", PairingInbox.take(4000) == null);
+        PairingInbox.offer(good, 1000);
+        PairingInbox.offer("sparepane://pair?v=3", 1000);
+        PairingInbox.Item last = PairingInbox.take(1001);
+        check("a newer offer replaces an untaken one", last != null && last.uri == null);
+        PairingUri u = PairingUri.parse(good);
+        u.wipe();
+        check("wipe zeroes the secret", Arrays.equals(u.secret(), new byte[32]) && Arrays.equals(u.hostKey, hsPub));
     }
 
     static byte[] withFirst(byte[] p, int b) { byte[] q = p.clone(); q[0] = (byte) b; return q; }
