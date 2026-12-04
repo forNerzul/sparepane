@@ -104,6 +104,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
             Camera.getCameraInfo(id, info);
             Camera c = Camera.open(id);
+            camera = c;   // owned from here on, so a failure below still releases it (no camera left held by the process)
             Camera.Parameters p = c.getParameters();
             Camera.Size best = null;
             for (Camera.Size s : p.getSupportedPreviewSizes()) {   // closest to 1280x720 (enough detail, cheap to decode)
@@ -126,7 +127,6 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             c.setPreviewDisplay(surface.getHolder());
             c.setPreviewCallback(this);
             c.startPreview();
-            camera = c;
             Log.i(TAG, "scanner: camera " + id + " preview " + previewW + "x" + previewH + " orientation " + orientation);
         } catch (RuntimeException | IOException e) {
             Log.i(TAG, "scanner: camera unavailable: " + e.getMessage());
@@ -166,6 +166,9 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 try {
                     String text = QrDecoder.decodeLuma(data, w, h, harder);
                     if (text != null) onDecoded(text);
+                } catch (RuntimeException e) {
+                    // A malformed frame or link must not kill the app: skip it and keep scanning (never log the payload).
+                    Log.i(TAG, "scanner: frame skipped (" + e.getClass().getSimpleName() + ")");
                 } finally {
                     decoding = false;
                 }
