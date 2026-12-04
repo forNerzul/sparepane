@@ -57,7 +57,7 @@ func v4VectorsJSON() -> String {
     return String(decoding: d, as: UTF8.self) + "\n"
 }
 
-private func findVectorsFile() -> String? {
+func findVectorsFile() -> String? {
     var candidates: [String] = []
     if let p = ProcessInfo.processInfo.environment["TD_V4_VECTORS"] { candidates.append(p) }
     for start in [FileManager.default.currentDirectoryPath, URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().path] {
@@ -394,10 +394,9 @@ func selfTestV4() -> Int {
         func serverRig(_ blob: BlobStore) -> (Server, HostAuth, UInt16) {
             let id = HostIdentity(key: hs)
             let auth = HostAuth(identity: id, paired: try! PairedStore(blob), secrets: PairingSecrets())
-            let port = UInt16.random(in: 40000..<50000)
-            let srv = Server(port: port, width: 1280, height: 800, auth: auth, stats: Stats())
+            let srv = Server(port: 0, width: 1280, height: 800, auth: auth, stats: Stats())   // port 0: no collisions, read back below
             try! srv.start()
-            return (srv, auth, port)
+            return (srv, auth, srv.boundPort)
         }
         // race: both peers hold the same secret, both confirms arrive back to back
         let (srv, auth, port) = serverRig(MemoryBlobStore())

@@ -56,11 +56,15 @@ server.onDisconnect = { injector.releaseAll() }
 
 do { try server.start() } catch { fail("error: \(error.localizedDescription)") }
 print("[host] listening on 127.0.0.1:\(port)")
+// T4/S6: Wi-Fi is opt-in for the CLI host (TD_WIFI=1): LAN listeners + Bonjour, same as the menu bar app's "Allow Wi-Fi connections".
+let wifiRequested = ProcessInfo.processInfo.environment["TD_WIFI"] == "1"
+let wifiController = WifiController(server: server, auth: hostAuth, enabled: wifiRequested)
+if wifiRequested { wifiController.start(); print("[host] \(wifiController.statusText)") }
 // S4: TD_PAIR=1 issues a single-use pairing secret (5 minutes) and emits the pairing URI. With TD_PAIR_FILE=<path> the URI goes to
 // that file (mode 0600) only, so run.sh can hand it to the tablet without it appearing in the terminal log; otherwise it is
-// printed on stdout (this is the one place the secret is ever printed). h/p are the USB loopback endpoint; LAN addresses come with Wi-Fi.
+// printed on stdout (this is the one place the secret is ever printed). h/p: the best LAN IPv4 with TD_WIFI=1, else the USB loopback endpoint.
 if ProcessInfo.processInfo.environment["TD_PAIR"] != nil {
-    let uri = PairingURI.make(host: "127.0.0.1", port: port, name: Host.current().localizedName ?? "Mac",
+    let uri = PairingURI.make(host: Lan.pairingHost(wifiEnabled: wifiRequested), port: port, name: Host.current().localizedName ?? "Mac",
                               hostKey: hostAuth.identity.publicKey, secret: hostAuth.secrets.issue())
     if let path = ProcessInfo.processInfo.environment["TD_PAIR_FILE"], !path.isEmpty {
         let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
@@ -70,6 +74,10 @@ if ProcessInfo.processInfo.environment["TD_PAIR"] != nil {
     } else {
         print("[pair] \(uri)")
         print("[pair] valid for 5 minutes, single use")
+    }
+    if let png = ProcessInfo.processInfo.environment["TD_QR_PNG"], !png.isEmpty {
+        guard writeQRPNG(uri, path: png) else { fail("error: cannot write the pairing QR to TD_QR_PNG") }
+        print("[pair] pairing QR written to TD_QR_PNG")
     }
 }
 stats.start { server.hasClient }
@@ -90,7 +98,7 @@ capture.onFailure = { failReleasingInput(String(format: permissionHelp, "\($0)")
 
 func shutdownAndExit(_ code: Int32) -> Never {
     injector.releaseAllSync()
-    cursorTracker.stop(); capture.stop(); encoder.stop()
+    cursorTracker.stop(); capture.stop(); encoder.stop(); wifiController.stop()
     _ = display   // keep alive until here; process exit removes the virtual display
     exit(code)
 }
@@ -100,6 +108,15 @@ let sources = [SIGINT, SIGTERM, SIGHUP].map { sig -> DispatchSourceSignal in
     s.setEventHandler { print("[host] shutting down"); shutdownAndExit(0) }
     s.resume(); return s
 }
+
+// Diagnostics: SIGUSR1 flips "Allow Wi-Fi connections" on the running CLI host (the menu bar app has a toggle for this).
+signal(SIGUSR1, SIG_IGN)
+var wifiOn = wifiRequested
+let wifiToggleSource: DispatchSourceSignal = {
+    let s = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+    s.setEventHandler { wifiOn.toggle(); wifiController.start(); wifiController.setEnabled(wifiOn); print("[host] \(wifiController.statusText)") }
+    s.resume(); return s
+}()
 
 let synthetic = SyntheticSource()
 if ProcessInfo.processInfo.environment["TD_SYNTHETIC"] != nil {

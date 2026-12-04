@@ -1,9 +1,16 @@
 import Foundation
 import Darwin
 
-/// Loopback-only TCP server (S5, S6). One client at a time; a new *authenticated* (v4 handshake complete) connection replaces the old one.
+/// TCP server (S5, S6): a loopback listener (USB, `adb reverse`) and, while Wi-Fi is enabled, one listener per LAN IPv4 address
+/// (never a wildcard bind). Both run the same v4 handshake code. One client at a time; a new *authenticated* connection replaces
+/// the old one, except that a Wi-Fi client never replaces a current USB client (USB is preferred).
 final class Server {
+    /// Requested port for the loopback listener; 0 picks a free one (self-tests): read it back from `boundPort`.
     let port: UInt16
+    /// Port the Wi-Fi listeners use: `wifiPortOverride`, else the port the loopback listener actually got.
+    private(set) var boundPort: UInt16 = 0
+    private var wifiPortOverride: UInt16?
+    var wifiPort: UInt16 { wifiPortOverride ?? boundPort }
     let streamWidth: UInt16, streamHeight: UInt16
     let stats: Stats
     private let auth: HostAuth
@@ -28,7 +35,16 @@ final class Server {
         var clientKey: Data?      // authenticated client's static key (set when it becomes current)
         var send: V4.RecordCipher?   // host -> client; only used on sendQueue (and before the conn is published)
         var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
-        init(fd: Int32) { self.fd = fd }
+        let transport: Transport
+        let listenerIP: String?   // Wi-Fi: the LAN address it arrived on (the connection is cut when that address goes away)
+        init(fd: Int32, transport: Transport, listenerIP: String?) { self.fd = fd; self.transport = transport; self.listenerIP = listenerIP }
+    }
+
+    /// One bound listening socket. `closing` is guarded by Server.lock; the accept loop closes the fd when it sees it.
+    private final class Listener {
+        let fd: Int32; let transport: Transport; let ip: String
+        var closing = false
+        init(fd: Int32, transport: Transport, ip: String) { self.fd = fd; self.transport = transport; self.ip = ip }
     }
 
     private let lock = NSLock()
@@ -37,20 +53,25 @@ final class Server {
     private var latestImage: Data?   // newest cursor image / position packets, replayed to a client right after auth
     private var latestPos: Data?
     private let sendQueue = DispatchQueue(label: "td.send", qos: .userInteractive)
-    private var listenFD: Int32 = -1
+    private var wifiListeners: [String: Listener] = [:]   // LAN ip -> listener; guarded by lock
+    private var wifiEnabled = false                        // guarded by lock: any Wi-Fi listener exists / Wi-Fi clients are admissible
 
     var hasClient: Bool { lock.lock(); defer { lock.unlock() }; return current != nil }
     /// Static key of the authenticated current client (menu bar app: connected tablet label).
     var currentClientKey: Data? { lock.lock(); defer { lock.unlock() }; return current?.clientKey }
-    /// Transport of the current client. Only the loopback (USB) listener exists until T4 adds Wi-Fi.
-    var currentTransport: Transport { .usb }
+    /// Transport of the current client (which listener it came through).
+    var currentTransport: Transport { lock.lock(); defer { lock.unlock() }; return current?.transport ?? .usb }
+    /// LAN addresses with a bound Wi-Fi listener.
+    var wifiAddresses: [String] { lock.lock(); defer { lock.unlock() }; return wifiListeners.keys.sorted() }
     private var stopped = false   // guarded by lock
 
-    init(port: UInt16, width: UInt16, height: UInt16, auth: HostAuth, stats: Stats) {
+    init(port: UInt16, width: UInt16, height: UInt16, auth: HostAuth, stats: Stats, wifiPort: UInt16? = nil) {
         self.auth = auth; self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
+        self.wifiPortOverride = wifiPort
     }
 
-    func start() throws {
+    /// Binds `ip:port` (an explicit address, never INADDR_ANY) and starts listening. Returns the fd and the port actually bound.
+    private func bindListener(ip: String, port: UInt16) throws -> (Int32, UInt16) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw posix("socket") }
         var one: Int32 = 1
@@ -59,20 +80,70 @@ final class Server {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")   // loopback ONLY
+        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1, addr.sin_addr.s_addr != 0 else { close(fd); throw NSError(domain: "Server", code: 22, userInfo: [NSLocalizedDescriptionKey: "bad listen address \(ip)"]) }
         let r = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        guard r == 0 else { close(fd); throw posix("bind 127.0.0.1:\(port)") }
-        guard listen(fd, 32) == 0 else { close(fd); throw posix("listen") }
-        listenFD = fd
-        Thread.detachNewThread { [weak self] in self?.acceptLoop(fd) }
+        guard r == 0 else { let e = posix("bind \(ip):\(port)"); close(fd); throw e }
+        guard listen(fd, 32) == 0 else { let e = posix("listen"); close(fd); throw e }
+        var bound = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
+        return (fd, UInt16(bigEndian: bound.sin_port))
+    }
+
+    /// Starts the loopback (USB) listener on 127.0.0.1 only.
+    func start() throws {
+        let (fd, bound) = try bindListener(ip: "127.0.0.1", port: port)
+        boundPort = bound
+        let l = Listener(fd: fd, transport: .usb, ip: "127.0.0.1")
+        Thread.detachNewThread { [weak self] in self?.acceptLoop(l) }
+    }
+
+    /// Wi-Fi listeners (S6): exactly one per given LAN IPv4 address, bound to that address only; listeners for addresses that
+    /// are no longer given are closed and the connections that arrived through them are cut. An empty list disables Wi-Fi: no
+    /// listener, and any Wi-Fi client or pending Wi-Fi handshake is cut. Returns the addresses that are bound afterwards (a failed
+    /// bind is logged and left out; the caller retries on its next evaluation).
+    @discardableResult
+    func setWifi(addresses: [String]) -> [String] {
+        lock.lock()
+        if stopped { lock.unlock(); return [] }
+        let want = Set(addresses)
+        for (ip, l) in wifiListeners where !want.contains(ip) {
+            l.closing = true
+            wifiListeners[ip] = nil
+            if let c = current, c.transport == .wifi, c.listenerIP == ip { shutdownLocked(c) }
+            for c in pending where c.transport == .wifi && c.listenerIP == ip { shutdownLocked(c) }
+        }
+        let missing = addresses.filter { wifiListeners[$0] == nil }
+        wifiEnabled = !want.isEmpty
+        lock.unlock()
+        var added: [(String, Listener)] = []
+        for ip in missing {
+            do {
+                let (fd, _) = try bindListener(ip: ip, port: wifiPort)
+                added.append((ip, Listener(fd: fd, transport: .wifi, ip: ip)))
+            } catch { print("[server] Wi-Fi listener on \(ip) failed: \(error.localizedDescription)") }
+        }
+        lock.lock()
+        for (ip, l) in added {
+            if stopped || !wifiEnabled || wifiListeners[ip] != nil { l.closing = true } else { wifiListeners[ip] = l }
+        }
+        let result = wifiListeners.keys.sorted()
+        lock.unlock()
+        for (ip, l) in added {
+            Thread.detachNewThread { [weak self] in self?.acceptLoop(l) }
+            print("[server] Wi-Fi listener on \(ip):\(wifiPort)")
+        }
+        return result
     }
 
     /// Menu bar app: stops listening and disconnects every peer (authenticated or not). Safe to call once; the Server is not reusable.
     func stop() {
         lock.lock()
         stopped = true
+        wifiEnabled = false
+        for (_, l) in wifiListeners { l.closing = true }
+        wifiListeners = [:]
         if let c = current { shutdownLocked(c) }
         for c in pending { shutdownLocked(c) }
         lock.unlock()
@@ -83,10 +154,11 @@ final class Server {
         NSError(domain: "Server", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "\(what): \(String(cString: strerror(errno)))"])
     }
 
-    private func acceptLoop(_ listenFD: Int32) {
+    private func acceptLoop(_ listener: Listener) {
+        let listenFD = listener.fd
         defer { close(listenFD) }
         while true {
-            lock.lock(); let done = stopped; lock.unlock()
+            lock.lock(); let done = stopped || listener.closing; lock.unlock()
             if done { return }
             var p = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             let pr = poll(&p, 1, 250)   // wakes up regularly so stop() can end the loop (closing a listening fd under accept(2) is not reliable)
@@ -99,7 +171,10 @@ final class Server {
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             var tv = timeval(tv_sec: 2, tv_usec: 0)   // a stuck peer must not block the sender forever
             setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            let conn = Conn(fd: cfd)
+            let conn = Conn(fd: cfd, transport: listener.transport, listenerIP: listener.transport == .wifi ? listener.ip : nil)
+            // A connection accepted just as Wi-Fi was switched off or its address went away must not slip through.
+            lock.lock(); let dead = listener.closing || stopped; lock.unlock()
+            if dead { close(cfd); continue }
             Thread.detachNewThread { [weak self] in self?.serve(conn) }
         }
     }
@@ -107,6 +182,15 @@ final class Server {
     private static let helloTimeout: TimeInterval = 3
     private static let maxPendingHellos = 8
     private var pending: [Conn] = []   // unauthenticated connections, oldest first; guarded by lock
+
+    /// Must hold lock. Whether an authenticated `conn` may become (or stay a candidate to become) the current client: a Wi-Fi
+    /// connection needs Wi-Fi to be enabled and never replaces a current USB client; USB always may (it replaces Wi-Fi).
+    private func admissibleLocked(_ conn: Conn) -> Bool {
+        if conn.transport == .usb { return true }
+        if !wifiEnabled { return false }
+        if let c = current, c.transport == .usb { return false }
+        return true
+    }
 
     /// shutdown(2) under the lock, and only while a reference is still held: release() closes the fd only after
     /// the last ref drops (under this same lock), so a shutdown here can never hit a closed/reused fd number.
@@ -152,9 +236,11 @@ final class Server {
         defer { release(conn) }
         // At the cap, evict the OLDEST pending connection (shutdown only; its own reader closes it), so silent
         // peers can never lock out a fresh reconnect.
+        // The cap is per transport: a flood on the LAN can evict other LAN handshakes but never a USB one.
         lock.lock()
         var evicted: Conn?
-        if pending.count >= Server.maxPendingHellos { evicted = pending.removeFirst(); shutdownLocked(evicted!) }
+        if pending.filter({ $0.transport == conn.transport }).count >= Server.maxPendingHellos,
+           let i = pending.firstIndex(where: { $0.transport == conn.transport }) { evicted = pending.remove(at: i); shutdownLocked(evicted!) }
         pending.append(conn)
         lock.unlock()
         if evicted != nil { print("[server] too many pending connections: evicting the oldest") }
@@ -163,7 +249,7 @@ final class Server {
         // can hit it between the commit and the confirm below, and the claim happens BEFORE anything is burned or stored.
         lock.lock()
         let stillPending = pending.firstIndex { $0 === conn }.map { pending.remove(at: $0) } != nil
-        let running = !stopped
+        let running = !stopped && admissibleLocked(conn)
         lock.unlock()
         guard stillPending, running, let (hs, est) = result else { return }
         let (w, h) = (est.width, est.height)
@@ -184,7 +270,7 @@ final class Server {
         // check (see below), so every touch the old client got accepted was enqueued to the injector before the
         // swap, and the release enqueued here is ordered after all of them: no stale event can follow the release.
         lock.lock()
-        if stopped { lock.unlock(); return }   // stop() ran while this connection was between claim and publication
+        if stopped || !admissibleLocked(conn) { lock.unlock(); return }   // stop()/Wi-Fi off/USB arrived while this connection was between claim and publication
         let old = current
         conn.send = est.send
         conn.clientKey = est.clientKey
@@ -201,7 +287,7 @@ final class Server {
         scheduleFlushLocked(conn)
         lock.unlock()
         if old != nil { onDisconnect?() }
-        print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
+        print("[server] client connected over \(conn.transport == .usb ? "USB" : "Wi-Fi") (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
         onConnect?()
         onKeyframeRequest?()
 

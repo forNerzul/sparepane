@@ -229,7 +229,9 @@ enum PairingURI {
 
     /// sparepane://pair?v=4&h=<host>&p=<port>&n=<name>&k=<host key>&s=<secret> (S4)
     static func make(host: String, port: UInt16, name: String, hostKey: Data, secret: Data) -> String {
-        var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
+        // Strict: only ASCII unreserved characters stay literal (CharacterSet.alphanumerics also contains non-ASCII letters, and
+        // relying on addingPercentEncoding to encode them anyway is Foundation behavior, not a contract). Everything else is %XX of UTF-8.
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         let n = truncatedUTF8(name, maxBytes: maxNameBytes).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
         return "sparepane://pair?v=4&h=\(host)&p=\(port)&n=\(n)&k=\(base64url(hostKey))&s=\(base64url(secret))"
     }

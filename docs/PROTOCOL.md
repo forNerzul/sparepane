@@ -2,7 +2,7 @@
 
 Protocol **v4** (the secure channel, spec S5 of `odd/tasks/wifi-menubar.md`) carries the **v3 packets** (video, cursor, touch,
 keyframe request: `docs/DEVELOPMENT.md` S5/S10) unchanged as the plaintext of encrypted records. The same bytes travel over USB
-(`adb reverse` to `127.0.0.1:7070`) and, later, Wi-Fi. All integers are big-endian. Test vectors: `docs/protocol-v4-vectors.json`
+(`adb reverse` to `127.0.0.1:7070`) and over Wi-Fi (see Transports). All integers are big-endian. Test vectors: `docs/protocol-v4-vectors.json`
 (replayed by the tablet; independently re-derived by `mac/tests/verify_vectors.py`).
 
 ## Keys
@@ -63,6 +63,54 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
   should apply its own bound before allocating. A failed tag, a bad length, an unknown or ill-formed packet closes that connection
   (only that one). The counter must never wrap: at 2^64 − 1 the connection is closed.
 
+## Transports (USB and Wi-Fi)
+
+Both carry the identical v4 handshake and records; only the TCP endpoint differs.
+
+**Mac listeners.** The USB listener is `127.0.0.1:7070` (reached through `adb reverse`) and always exists while the host runs. The
+**Wi-Fi listener** exists only while "Allow Wi-Fi connections" is on (menu bar toggle, persisted; the CLI host: `TD_WIFI=1`). It is one
+socket **per LAN IPv4 address, bound to that address** (never `INADDR_ANY`, never loopback), on the same port. LAN addresses are those
+of `en*` and `bridge*` interfaces that are up and running with a unicast IPv4 (not 0/8, loopback, 169.254/16, multicast or reserved);
+tunnels and VPNs (`utun*`, `ipsec*`, `ppp*`, `gif*`, `stf*`), `awdl*`/`llw*`, `anpi*` and the like are never listened on. The set is
+re-evaluated on every network path change and every 5 s; a listener whose address went away is closed and the connection that arrived
+through it is cut; switching the option off closes every Wi-Fi listener, stops the Bonjour advertisement and cuts any Wi-Fi client. A
+Wi-Fi peer runs exactly the handshake above: the host hello is all an unauthenticated LAN peer can ever get, and the 8-connection
+pending cap and 3 s deadline apply per transport (a flood on the LAN cannot evict a USB handshake).
+
+**One client, USB preferred.** There is one current client. An authenticated connection replaces the previous one, except that a Wi-Fi
+connection **never replaces a current USB client** (it is closed after its handshake); a USB client replaces a Wi-Fi one. The host
+knows `currentTransport` (`usb` / `wifi`, which listener the current client came through) and shows it in the menu.
+
+**Bonjour.** While the Wi-Fi listener runs the host registers `_sparepane._tcp` (dns_sd) on each LAN interface it listens on, port =
+the Wi-Fi port, instance name = the Mac name. TXT: `v=4`; `fp` = lower-case hex SHA-256 of the 65-byte host key `hs` (64 characters);
+`ip` = comma-separated LAN IPv4 list. TXT is **not authenticated**: the tablet only uses `fp` to pick which advertisement to try for
+the Mac it is paired with; trust still comes from the host confirm under the pinned `hs`. A forged advertisement can at most make the
+tablet connect to the wrong endpoint, where it fails closed.
+
+**Transport choice (tablet, automatic).** Order of attempts per round: (1) USB `127.0.0.1:7070`; (2) in pairing, the link's `h`/`p`
+when the link was scanned (this goes first for a scanned QR, since it names the Wi-Fi address on purpose); (3) the Bonjour services
+whose `fp` matches the pinned key (resolved address, then the TXT `ip` list, IPv4 unicast only, never loopback); (4) the `h`/`p`
+stored at pairing (updated whenever a Wi-Fi session to the pinned host succeeds, since DHCP can change it). While on Wi-Fi the tablet
+probes the USB endpoint (a bare connect) every 2.5 s; when it answers it leaves Wi-Fi and the next round takes USB. If a USB attempt
+fails right after such a switch, probing pauses for 30 s so a flaky USB cannot make it bounce. While not streaming the tablet shows the
+transport in a subdued line ("via USB", "via Wi-Fi", or what is being tried).
+
+## QR pairing flow
+
+1. The Mac app's "Pair a tablet…" window shows a QR of the pairing URI with the LAN address as `h` (the USB endpoint 127.0.0.1 when
+   Wi-Fi is off), a 5-minute countdown, and the key fingerprint ("Mac key: XXXX XXXX …").
+2. On the tablet "Pair with a Mac" asks for the camera permission **only then**, opens the in-app scanner (`ScanActivity`: not exported,
+   no intent filter) and decodes frames with ZXing core (QR only). A text that is not a `sparepane://pair?` link is ignored; a link goes
+   to `PairingInbox.offerScanned` (strict validation, memory only) and the scanner closes.
+3. If the tablet is already paired with a **different** Mac, it first asks: it shows both names and key fingerprints (first 16 bytes of
+   SHA-256(`hs`), groups of four hex digits) and replaces the pin only on "Replace". Re-scanning the same Mac needs no question.
+4. The tablet connects (scanned link: its `h`/`p` first), runs the mode-1 handshake, stores `hs`, name and the link's LAN `h`/`p`, and
+   from then on reconnects by itself in mode 0 (USB when plugged in, else Wi-Fi).
+
+**Host name in the link.** `n` is the Mac name truncated to 64 UTF-8 bytes on a character boundary and then percent-encoded as strict
+UTF-8: only `A-Z a-z 0-9 - . _ ~` stay literal, every other byte is `%XX` (upper-case hex), so the link is pure ASCII. The tablet
+decodes UTF-8 and rejects invalid sequences, raw non-ASCII, controls, `#` and `?`.
+
 ## Pairing URI
 
 ```
@@ -106,10 +154,18 @@ secret is needed.
 - **The host proves itself** to the tablet by the H→C confirm, which needs `hs`. A man in the middle without `hs` cannot produce it,
   including during pairing, because the URI carries `hs` (an attacker who cannot see the URI cannot impersonate the host). In mode 1 the
   secret is also mixed into `ikm`, so a client without it cannot pass the host's check even though `cs` is arbitrary.
+- **Who can connect over Wi-Fi:** the Wi-Fi listener is reachable by anyone on the same LAN, so it admits nothing by network position:
+  only the S5 handshake decides. A LAN peer without a paired `cs` key or a live pairing secret gets the 71-byte host hello and is then
+  closed; it cannot see or control anything, and never displaces the current client (and never a USB client). The pairing secret is
+  shown only on the Mac screen (QR) or sent over adb, lives 5 minutes and works once, so being on the same Wi-Fi is not enough to pair.
+  The user can remove the listener entirely by turning "Allow Wi-Fi connections" off.
+- **What Wi-Fi adds to what is visible:** the Bonjour advertisement tells the LAN that a Sparepane host exists, its name, port, LAN
+  addresses and the SHA-256 of its public key (all public information); an active LAN attacker can also deny service (connect floods
+  fill only the Wi-Fi pending slots, forged advertisements point the tablet at a dead end) but not read or inject.
 - **Who can deliver a pairing link:** adb on a USB-authorized Mac (the shell user holds DUMP, and the user authorized that Mac's key on the
   tablet), or the user scanning the QR on the Mac with the tablet's camera. Other apps on the tablet cannot: the receiver is
   permission-protected and `MainActivity` ignores links. This matters because a link names the host key to trust and the secret that
-  admits the tablet; a link from an attacker would pin the attacker's key (and, once the tablet honours `h`/`p`, point it anywhere).
+  admits the tablet; a link from an attacker would pin the attacker's key and point the tablet's Wi-Fi fallback anywhere. That is why a scanned link for a different Mac needs the user's confirmation on the tablet.
 - **Pairing is only as private as the URI:** whoever sees the URI (QR on screen, `adb` command line) within its 5 minutes can pair
   once. That is the intended pairing action; unpair from the host's paired list.
 - **Forward secrecy** from `ce`/`he` (the static keys alone do not decrypt past sessions). Replay of a recorded handshake fails: the
@@ -135,6 +191,6 @@ secret is needed.
 
 ## Diagnostics (host binary)
 
-`TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
+`TD_WIFI=1` (CLI host only: enable the Wi-Fi listener + Bonjour; the menu bar app uses its toggle, `TD_WIFI=0/1` overrides it there), `TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`, `TD_QR_PNG=<path>`: the pairing window's QR as a PNG, for decode tests), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
 `TD_GEN_V4_VECTORS=1` (prints `docs/protocol-v4-vectors.json`), `TD_CRYPTO_HELPER=1` (line-protocol crypto helper used by
 `mac/tests/server_probe.py`, which has no P-256/AES-GCM library available), `TD_SELFTEST=1`.

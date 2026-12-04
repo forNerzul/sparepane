@@ -104,5 +104,6 @@ if [ "$PAIR" = 1 ]; then
     rm -f "$PAIR_FILE"
 else
     "$ADB" shell am start -n "$PACKAGE/.MainActivity" >/dev/null
+    say "no pairing code was sent. A tablet that is not paired with this Mac yet needs ./run.sh --pair (or the QR from the menu bar app)"
 fi
 say "streaming. Arrange the display in System Settings -> Displays if needed."

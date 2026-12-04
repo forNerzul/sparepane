@@ -15,6 +15,18 @@ func makeQRImage(_ text: String, modulePixels: Int = 8) -> NSImage? {
     return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
 }
 
+/// Diagnostics (TD_QR_PNG=<path> with TD_PAIR=1): the same QR image the pairing window shows, as a PNG file (mode 0600), so the tablet's
+/// ZXing decode path can be checked against what this Mac really renders without a camera. The file holds the pairing secret.
+func writeQRPNG(_ text: String, path: String) -> Bool {
+    guard let img = makeQRImage(text), let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+          let png = rep.representation(using: .png, properties: [:]) else { return false }
+    let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return false }
+    defer { close(fd) }
+    fchmod(fd, 0o600)
+    return png.withUnsafeBytes { write(fd, $0.baseAddress, png.count) } == png.count
+}
+
 /// "Pair a tablet…": shows the QR of a fresh pairing URI and its remaining validity. The URI (it contains the single-use secret)
 /// is only ever held in memory here and drawn as a QR; it is never printed or logged.
 final class PairingWindowController: NSObject, NSWindowDelegate {
@@ -24,23 +36,29 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
     private let newCode = NSButton(title: "New code", target: nil, action: nil)
     private var timer: Timer?
     private var expires = Date.distantPast
+    private let fpLabel = NSTextField(labelWithString: "")
     private let makeURI: () -> String
     private let lifetime: TimeInterval
+    private let wifiNote: () -> String
 
-    init(lifetime: TimeInterval, makeURI: @escaping () -> String) {
-        self.makeURI = makeURI; self.lifetime = lifetime
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 470), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    init(lifetime: TimeInterval, fingerprint: String = "", wifiNote: @escaping () -> String = { "" }, makeURI: @escaping () -> String) {
+        self.makeURI = makeURI; self.lifetime = lifetime; self.wifiNote = wifiNote
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "Pair a tablet"
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let title = NSTextField(wrappingLabelWithString: "In the Sparepane app on the tablet, tap Pair and scan this code.\nOver USB the tablet is paired automatically.")
+        let title = NSTextField(wrappingLabelWithString: "In the Sparepane app on the tablet, tap \"Pair with a Mac\" and scan this code.\nOver USB the tablet is paired automatically.")
         title.alignment = .center
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.setAccessibilityLabel("Pairing QR code")
         timeLabel.alignment = .center
+        fpLabel.alignment = .center
+        fpLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        fpLabel.stringValue = fingerprint.isEmpty ? "" : "Mac key: \(fingerprint)"
+        fpLabel.toolTip = "The tablet shows this fingerprint when it is already paired with another Mac."
         newCode.target = self; newCode.action = #selector(refresh)
-        let stack = NSStackView(views: [title, imageView, timeLabel, newCode])
+        let stack = NSStackView(views: [title, imageView, timeLabel, fpLabel, newCode])
         stack.orientation = .vertical; stack.spacing = 12; stack.alignment = .centerX
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -93,7 +111,8 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
             timeLabel.stringValue = "Code expired"
             imageView.alphaValue = 0.15   // an expired code must not look scannable
         } else {
-            timeLabel.stringValue = "Valid for \(formatRemaining(left)), single use"
+            let note = wifiNote()
+            timeLabel.stringValue = "Valid for \(formatRemaining(left)), single use" + (note.isEmpty ? "" : "\n\(note)")
         }
     }
 

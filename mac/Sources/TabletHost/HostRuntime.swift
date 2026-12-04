@@ -22,9 +22,22 @@ final class HostRuntime {
     private var cursorTracker: CursorTracker?
     private var capture: Capture?
     private var synthetic: SyntheticSource?
+    private var wifi: WifiController?
     private var generation = 0
+    /// "Allow Wi-Fi connections" (persisted by the app). Changing it takes effect immediately while the host runs.
+    private(set) var wifiEnabled: Bool
 
-    init(port: UInt16, auth: HostAuth) { self.port = port; self.auth = auth }
+    init(port: UInt16, auth: HostAuth, wifiEnabled: Bool = true) { self.port = port; self.auth = auth; self.wifiEnabled = wifiEnabled }
+
+    func setWifiEnabled(_ on: Bool) {
+        wifiEnabled = on
+        wifi?.setEnabled(on)
+        onChange?()
+    }
+
+    var wifiStatusText: String { wifi?.statusText ?? (wifiEnabled ? "Wi-Fi: starts with the host" : "Wi-Fi: off") }
+    /// LAN IPv4 for the pairing link (127.0.0.1 when Wi-Fi is off or there is no LAN).
+    var pairingHost: String { Lan.pairingHost(wifiEnabled: wifiEnabled) }
 
     var connected: Bool { server?.hasClient ?? false }
     var transport: Transport { server?.currentTransport ?? .usb }
@@ -54,6 +67,10 @@ final class HostRuntime {
         let injector = InputInjector(displayID: display.displayID, streamWidth: width, streamHeight: height)
         server.onTouch = { injector.handle($0) }
         do { try server.start() } catch { encoder.stop(); throw RuntimeError(error.localizedDescription) }   // display is released with this scope
+        let wifi = WifiController(server: server, auth: auth, enabled: wifiEnabled)
+        wifi.onChange = { [weak self] in self?.onChange?() }
+        wifi.start()
+        self.wifi = wifi
         let cursor = CursorTracker(displayID: display.displayID, streamWidth: width, streamHeight: height, server: server)
         cursor.prime()
         server.onConnect = { [weak self] in cursor.wake(); DispatchQueue.main.async { self?.onChange?() } }
@@ -65,7 +82,7 @@ final class HostRuntime {
         isRunning = true
         generation += 1
         let gen = generation
-        print("[app] host started on 127.0.0.1:\(port), display \(display.displayID) bounds \(CGDisplayBounds(display.displayID))")
+        print("[app] host started on 127.0.0.1:\(port) (\(wifiStatusText)), display \(display.displayID) bounds \(CGDisplayBounds(display.displayID))")
 
         if env["TD_SYNTHETIC"] != nil {
             let s = SyntheticSource(); s.start(encoder: encoder, stats: stats, width: width, height: height); synthetic = s
@@ -103,9 +120,10 @@ final class HostRuntime {
         capture?.stop()
         synthetic?.stop()
         encoder?.stop()
+        wifi?.stop()
         server?.stop()
         stats?.stop()
-        display = nil; stats = nil; server = nil; encoder = nil; injector = nil; cursorTracker = nil; capture = nil; synthetic = nil
+        display = nil; stats = nil; server = nil; wifi = nil; encoder = nil; injector = nil; cursorTracker = nil; capture = nil; synthetic = nil
         print("[app] host stopped")
         onChange?()
     }

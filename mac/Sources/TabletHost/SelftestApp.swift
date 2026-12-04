@@ -105,6 +105,15 @@ func selfTestApp() -> Int {
     eq("name: 3-byte characters never split", decodedName(String(repeating: "日", count: 30))?.utf8.count, 63)
     eq("name: emoji never split", decodedName(String(repeating: "👩‍👩‍👧", count: 5)) ?? "", String(repeating: "👩‍👩‍👧", count: 3))
 
+    // Non-ASCII names: the link must be pure ASCII (strict percent-encoding of UTF-8); the tablet rejects raw non-ASCII bytes.
+    for name in ["Café de Léonie", "日本語の Mac", "Mac 👩‍👩‍👧", "Ñandú's Mac"] {
+        let u = PairingURI.make(host: "192.168.1.20", port: 7070, name: name, hostKey: Data(repeating: 4, count: 65), secret: Data(repeating: 9, count: 32))
+        eq("uri: '\(name)' is encoded as pure ASCII", u.utf8.allSatisfy { $0 > 0x20 && $0 < 0x7f }, true)
+        eq("uri: '\(name)' decodes back (UTF-8)", decodedName(name), PairingURI.truncatedUTF8(name, maxBytes: 64))
+    }
+    let encoded = PairingURI.make(host: "192.168.1.20", port: 7070, name: "é#?&=%+ x", hostKey: Data(repeating: 4, count: 65), secret: Data(repeating: 9, count: 32))
+    eq("uri: reserved characters are percent-encoded", encoded.contains("&n=%C3%A9%23%3F%26%3D%25%2B%20x&"), true)
+
     // QR: the image decodes back to exactly the pairing URI (CoreImage detector as an independent decoder).
     let uri = PairingURI.make(host: "127.0.0.1", port: 7070, name: "My Mac", hostKey: Data(repeating: 4, count: 65), secret: Data(repeating: 9, count: 32))
     if let img = makeQRImage(uri), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -171,10 +180,11 @@ func selfTestApp() -> Int {
         return withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
     }
     if let id = try? HostIdentity.loadOrCreate(MemoryBlobStore()), let paired = try? PairedStore(MemoryBlobStore()) {
-        let p = UInt16.random(in: 30000..<40000)
         let auth = HostAuth(identity: id, paired: paired, secrets: PairingSecrets())
-        let s1 = Server(port: p, width: 1280, height: 800, auth: auth, stats: Stats())
+        let s1 = Server(port: 0, width: 1280, height: 800, auth: auth, stats: Stats())   // port 0, read back (no random-port collisions)
         eq("server: starts", (try? s1.start()) != nil, true)
+        let p = s1.boundPort
+        eq("server: port 0 reports the port it got", p != 0, true)
         eq("server: accepts connections", canConnect(p), true)
         s1.stop()
         Thread.sleep(forTimeInterval: 0.6)

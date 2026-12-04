@@ -36,7 +36,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var signalSources: [DispatchSourceSignal] = []
 
     // Menu items updated in place while the menu is open.
-    private let stateItem = NSMenuItem(), tabletItem = NSMenuItem(), usbItem = NSMenuItem()
+    private let stateItem = NSMenuItem(), tabletItem = NSMenuItem(), usbItem = NSMenuItem(), wifiItem = NSMenuItem(), wifiToggleItem = NSMenuItem()
     private let videoItem = NSMenuItem(), pointerItem = NSMenuItem()
     private let toggleItem = NSMenuItem(), pairItem = NSMenuItem(), pairedItem = NSMenuItem()
     private let screenItem = NSMenuItem(), axItem = NSMenuItem(), loginItem = NSMenuItem(), quitItem = NSMenuItem()
@@ -92,7 +92,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let paired = try PairedStore(store("paired-clients"))
             let a = HostAuth(identity: identity, paired: paired, secrets: PairingSecrets())
             auth = a; authError = nil
-            let rt = HostRuntime(port: port, auth: a)
+            let rt = HostRuntime(port: port, auth: a, wifiEnabled: wifiPreference)
             rt.onChange = { [weak self] in self?.refresh() }
             rt.onStats = { [weak self] s in self?.snapshot = s; self?.refreshStats() }
             rt.onFailure = { [weak self] m in self?.hostFailed(m) }
@@ -109,12 +109,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Wi-Fi preference
+
+    /// "Allow Wi-Fi connections": persisted, on by default (the Wi-Fi listener only exists while the host runs, only on LAN
+    /// addresses and only admits paired tablets). TD_WIFI=0/1 overrides it for diagnostics without changing the saved value.
+    private static let wifiKey = "wifiEnabled"
+    private var wifiPreference: Bool {
+        if let v = env["TD_WIFI"] { return v != "0" }
+        return UserDefaults.standard.object(forKey: AppController.wifiKey) as? Bool ?? true
+    }
+
+    @objc private func toggleWifi() {
+        let on = !(runtime?.wifiEnabled ?? wifiPreference)
+        UserDefaults.standard.set(on, forKey: AppController.wifiKey)
+        runtime?.setWifiEnabled(on)
+        refresh()
+    }
+
     // MARK: actions
 
-    /// h = 127.0.0.1 (the USB endpoint). T4 adds the LAN address for Wi-Fi pairing.
+    /// h = the best LAN IPv4 while Wi-Fi is allowed (the tablet keeps it as its fallback address), else the USB endpoint 127.0.0.1.
     private func makePairingURI() -> String {
         guard let auth else { return "" }
-        return PairingURI.make(host: "127.0.0.1", port: port, name: Host.current().localizedName ?? "Mac",
+        return PairingURI.make(host: runtime?.pairingHost ?? "127.0.0.1", port: port, name: Host.current().localizedName ?? "Mac",
                                hostKey: auth.identity.publicKey, secret: auth.secrets.issue())
     }
 
@@ -147,7 +164,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showPairing() {
         guard runtime?.isRunning == true else { return }
         if pairingWindow == nil {
-            pairingWindow = PairingWindowController(lifetime: PairingSecrets.lifetime) { [weak self] in self?.makePairingURI() ?? "" }
+            pairingWindow = PairingWindowController(lifetime: PairingSecrets.lifetime,
+                                                    fingerprint: auth.map { fingerprintDisplay($0.identity.publicKey) } ?? "",
+                                                    wifiNote: { [weak self] in (self?.runtime?.wifiEnabled ?? true) ? "" : "Wi-Fi is off: only tablets plugged in by USB can pair." }) { [weak self] in self?.makePairingURI() ?? "" }
         }
         pairingWindow?.show()
     }
@@ -190,7 +209,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: menu
 
     private func buildMenu() {
-        for i in [stateItem, tabletItem, usbItem, videoItem, pointerItem] { i.isEnabled = false }
+        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem] { i.isEnabled = false }
+        wifiToggleItem.title = "Allow Wi-Fi connections"; wifiToggleItem.action = #selector(toggleWifi); wifiToggleItem.target = self
         toggleItem.action = #selector(toggleHost); toggleItem.target = self
         pairItem.title = "Pair a tablet…"; pairItem.action = #selector(showPairing); pairItem.target = self
         pairedItem.title = "Paired tablets"; pairedItem.submenu = pairedMenu
@@ -200,7 +220,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitItem.title = "Quit Sparepane"; quitItem.action = #selector(quit); quitItem.target = self; quitItem.keyEquivalent = "q"
         menu.delegate = self
         menu.autoenablesItems = false
-        for i in [stateItem, tabletItem, usbItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, pairedItem,
+        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, wifiToggleItem, pairedItem,
                   sepPermissions, screenItem, axItem, .separator(), loginItem, .separator(), quitItem] { menu.addItem(i) }
     }
 
@@ -251,6 +271,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let u = running ? usbStatus.text : ""
         usbItem.title = u; usbItem.isHidden = u.isEmpty
         if running, let usb, !usb.hasBundledApk, usbStatus == .noDevice { usbItem.title = u + " (no APK bundled: install the tablet app yourself)" }
+        wifiItem.title = runtime?.wifiStatusText ?? ""; wifiItem.isHidden = !running
+        wifiToggleItem.state = (runtime?.wifiEnabled ?? wifiPreference) ? .on : .off
         refreshStats()
         toggleItem.title = running ? "Stop" : "Start"
         toggleItem.isEnabled = true
