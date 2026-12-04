@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 
 setvbuf(stdout, nil, _IOLBF, 0)
+if ProcessInfo.processInfo.environment["TD_SELFTEST"] != nil { runSelfTest() }
 
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -30,16 +31,26 @@ do { encoder = try Encoder(width: width, height: height, stats: stats) } catch {
 encoder.onConfig = { server.publish(config: $0) }
 encoder.onFrame = { isKey, pts, data in server.publish(frame: data, isKey: isKey, pts: pts) }
 server.onKeyframeRequest = { encoder.requestKeyframe() }
-// T3 seam: assign `server.onTouch` to an injector. Touch packets are ignored for now.
+// T3: touch -> mouse injection (S4). Only fed by the loopback server; ignored if Accessibility is missing.
+let injector = InputInjector(displayID: display.displayID, streamWidth: width, streamHeight: height)
+server.onTouch = { injector.handle($0) }
+server.onDisconnect = { injector.releaseAll() }
 
 do { try server.start() } catch { fail("error: \(error.localizedDescription)") }
 print("[host] listening on 127.0.0.1:\(port)")
 stats.start { server.hasClient }
 
+/// Exits after the injector exists: release any held mouse button first (never leave it stuck down).
+func failReleasingInput(_ msg: String) -> Never {
+    injector.releaseAllSync()
+    fail(msg)
+}
+
 let capture = Capture(encoder: encoder, stats: stats)
-capture.onFailure = { fail(String(format: permissionHelp, "\($0)")) }
+capture.onFailure = { failReleasingInput(String(format: permissionHelp, "\($0)")) }
 
 func shutdownAndExit(_ code: Int32) -> Never {
+    injector.releaseAllSync()
     capture.stop(); encoder.stop()
     _ = display   // keep alive until here; process exit removes the virtual display
     exit(code)
@@ -58,6 +69,6 @@ if ProcessInfo.processInfo.environment["TD_SYNTHETIC"] != nil {
 // TD_NO_CAPTURE=1 skips capture (diagnostics: verify display + listener without Screen Recording permission).
 if ProcessInfo.processInfo.environment["TD_NO_CAPTURE"] == nil && ProcessInfo.processInfo.environment["TD_SYNTHETIC"] == nil { Task {
     do { try await capture.start(displayID: display.displayID, width: width, height: height); print("[host] capture started") }
-    catch { fail(String(format: permissionHelp, "\(error.localizedDescription)")) }
+    catch { failReleasingInput(String(format: permissionHelp, "\(error.localizedDescription)")) }
 } }
 dispatchMain()

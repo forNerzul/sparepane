@@ -9,8 +9,10 @@ final class Server {
 
     /// Called when the client asks for (or connects and needs) a keyframe.
     var onKeyframeRequest: (() -> Void)?
-    /// Seam for T3: touch input injection plugs in here. Currently packets are parsed and ignored.
+    /// Touch packets from the current client, delivered to the input injector (T3).
     var onTouch: ((TouchEvent) -> Void)?
+    /// Called when the active client goes away or is replaced (T3 releases any held mouse button).
+    var onDisconnect: (() -> Void)?
 
     private final class Conn {
         let fd: Int32
@@ -79,7 +81,7 @@ final class Server {
         let old = current
         current = conn
         lock.unlock()
-        if let old { shutdown(old.fd, SHUT_RDWR); close(old.fd) }
+        if let old { shutdown(old.fd, SHUT_RDWR); close(old.fd); onDisconnect?() }
         print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
         sendQueue.async { [self] in
             if !writeAll(conn.fd, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
@@ -92,7 +94,8 @@ final class Server {
             case Proto.typeTouch:
                 var b = [UInt8](repeating: 0, count: 7)   // action, index, count, x(2), y(2)
                 guard readFully(conn.fd, &b, 7) else { drop(conn); return }
-                if let action = TouchEvent.Action(rawValue: b[0]) {
+                // A replaced connection may still be draining its socket: only the current client drives input.
+                if let action = TouchEvent.Action(rawValue: b[0]), isCurrent(conn) {
                     onTouch?(TouchEvent(action: action, pointerIndex: b[1], pointerCount: b[2],
                                         x: UInt16(b[3]) << 8 | UInt16(b[4]), y: UInt16(b[5]) << 8 | UInt16(b[6])))
                 }
@@ -105,12 +108,17 @@ final class Server {
         drop(conn)
     }
 
+    private func isCurrent(_ conn: Conn) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return current === conn
+    }
+
     private func drop(_ conn: Conn) {
         lock.lock()
         let wasCurrent = current === conn
         if wasCurrent { current = nil }
         lock.unlock()
-        if wasCurrent { print("[server] client disconnected"); shutdown(conn.fd, SHUT_RDWR); close(conn.fd) }
+        if wasCurrent { print("[server] client disconnected"); shutdown(conn.fd, SHUT_RDWR); close(conn.fd); onDisconnect?() }
     }
 
     func publish(config: Data) {
