@@ -1,12 +1,12 @@
 import Foundation
 import Darwin
 
-/// Loopback-only TCP server (S3, S5). One client at a time; a new *authenticated* connection replaces the old one.
+/// Loopback-only TCP server (S5, S6). One client at a time; a new *authenticated* (v4 handshake complete) connection replaces the old one.
 final class Server {
     let port: UInt16
     let streamWidth: UInt16, streamHeight: UInt16
     let stats: Stats
-    private let token: [UInt8]
+    private let auth: HostAuth
 
     /// Called when the client asks for (or connects and needs) a keyframe.
     var onKeyframeRequest: (() -> Void)?
@@ -25,6 +25,7 @@ final class Server {
         var pendingImage: Data?   // newest cursor image not yet written (S10); guarded by Server.lock
         var pendingPos: Data?     // newest cursor position not yet written: older ones are overwritten, never queued
         var flushQueued = false   // a cursor flush job is on sendQueue
+        var send: V4.RecordCipher?   // host -> client; only used on sendQueue (and before the conn is published)
         var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
         init(fd: Int32) { self.fd = fd }
     }
@@ -39,8 +40,8 @@ final class Server {
 
     var hasClient: Bool { lock.lock(); defer { lock.unlock() }; return current != nil }
 
-    init(port: UInt16, width: UInt16, height: UInt16, token: [UInt8], stats: Stats) {
-        self.token = token; self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
+    init(port: UInt16, width: UInt16, height: UInt16, auth: HostAuth, stats: Stats) {
+        self.auth = auth; self.port = port; self.streamWidth = width; self.streamHeight = height; self.stats = stats
     }
 
     func start() throws {
@@ -57,7 +58,7 @@ final class Server {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
         guard r == 0 else { close(fd); throw posix("bind 127.0.0.1:\(port)") }
-        guard listen(fd, 4) == 0 else { close(fd); throw posix("listen") }
+        guard listen(fd, 32) == 0 else { close(fd); throw posix("listen") }
         listenFD = fd
         Thread.detachNewThread { [weak self] in self?.acceptLoop() }
     }
@@ -97,20 +98,33 @@ final class Server {
         if last { close(conn.fd) }
     }
 
-    /// Reads and verifies the v2 hello with a hard overall deadline. Returns nil (after logging a reason that
-    /// never includes the token) on any failure; touches no shared state, so a bad peer cannot disturb the current client.
-    private func authenticate(_ fd: Int32) -> (UInt16, UInt16)? {
+    /// v4 handshake (S5) with one hard overall deadline for everything below. Returns nil (after logging a reason that never
+    /// includes key material or secrets) on any failure. Touches no shared state except reading the paired list and pairing
+    /// secrets, so a bad peer cannot disturb the current client. The peer is sent at most the 71-byte host hello before it has
+    /// proved itself; the host confirm only after the client confirm verified.
+    private func authenticate(_ fd: Int32) -> (HostHandshake, HostHandshake.Established)? {
         let deadline = Date().addingTimeInterval(Server.helloTimeout)
-        var head = [UInt8](repeating: 0, count: Proto.clientHelloHeadSize)
-        guard readFully(fd, &head, head.count, deadline: deadline) else { print("[server] rejected: hello not received in time"); return nil }
-        switch Proto.parseClientHelloHead(head) {
+        var hello = [UInt8](repeating: 0, count: V4.clientHelloSize)
+        guard readFully(fd, &hello, hello.count, deadline: deadline) else { print("[server] rejected: hello not received in time"); return nil }
+        let hs = HostHandshake(auth: auth)
+        switch hs.begin(clientHello: hello) {
         case .failure(let e): print("[server] rejected: \(e.rawValue)"); return nil
-        case .success(let (w, h, n)):
-            var given = [UInt8](repeating: 0, count: n)
-            guard readFully(fd, &given, n, deadline: deadline) else { print("[server] rejected: token not received in time"); return nil }
-            guard Proto.tokenMatches(given, expected: token) else { print("[server] rejected: wrong token"); return nil }
-            return (w, h)
+        case .success(let hostHello): guard writeAll(fd, hostHello) else { return nil }
         }
+        var confirm = [UInt8](repeating: 0, count: V4.confirmSize)
+        guard readFully(fd, &confirm, confirm.count, deadline: deadline) else { print("[server] rejected: confirm not received in time"); return nil }
+        switch hs.finish(confirm: confirm) {
+        case .failure(let e): print("[server] rejected: \(e.rawValue)"); return nil
+        case .success(let est):
+            guard writeAll(fd, est.hostConfirm) else { return nil }
+            return (hs, est)
+        }
+    }
+
+    /// Seals one v3 packet as a record and writes it. Only called on sendQueue (it owns the send counter and keeps wire order).
+    private func sendRecord(_ conn: Conn, _ plain: Data) -> Bool {
+        guard plain.count + V4.tagSize <= V4.maxHostRecord, let wire = conn.send?.sealWire(plain) else { return false }
+        return writeAll(conn.fd, wire)
     }
 
     private func serve(_ conn: Conn) {
@@ -127,7 +141,13 @@ final class Server {
         lock.lock()
         let stillPending = pending.firstIndex { $0 === conn }.map { pending.remove(at: $0) } != nil
         lock.unlock()
-        guard stillPending, let (w, h) = result else { return }
+        guard stillPending, let (hs, est) = result else { return }
+        let (w, h) = (est.width, est.height)
+        // Mode 1: burn the pairing secret and store the tablet only now (still live, both confirms done), atomically.
+        switch hs.commit(est, label: "Tablet \(w)x\(h)") {
+        case .failure(let e): print("[server] rejected: \(e.rawValue)"); return
+        case .success: if est.mode == V4.modePairing { print("[server] paired a new tablet (\(auth.paired.list.count) paired)") }
+        }
 
         // Authenticated: replace any existing client. The swap happens under the lock; onDisconnect (release of any
         // held button) is called only AFTER the swap. Touches are dispatched under the same lock after an isCurrent
@@ -135,44 +155,54 @@ final class Server {
         // swap, and the release enqueued here is ordered after all of them: no stale event can follow the release.
         lock.lock()
         let old = current
+        conn.send = est.send
         current = conn
         conn.refs += 1   // for the queued hello below
         if let old { shutdownLocked(old) }
         // The hello is queued while `current` is swapped, so nothing a publisher queues for this client (frames,
         // cursor packets: they all see `current == conn` only after this section) can precede it on the wire.
         sendQueue.async { [self] in
-            if !writeAll(conn.fd, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
+            if !sendRecord(conn, Proto.hello(width: streamWidth, height: streamHeight)) { drop(conn) }
             release(conn)
         }
         conn.pendingImage = latestImage; conn.pendingPos = latestPos   // S10: current cursor, right after the hello
         scheduleFlushLocked(conn)
         lock.unlock()
         if old != nil { onDisconnect?() }
-        print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight))")
+        print("[server] client connected (tablet \(w)x\(h), stream \(streamWidth)x\(streamHeight), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
         onConnect?()
         onKeyframeRequest?()
 
-        var type = [UInt8](repeating: 0, count: 1)
-        while readFully(conn.fd, &type, 1) {
-            switch type[0] {
+        // Records from the client: u32 length, AES-GCM ciphertext+tag (bounded). A bad tag, a counter gap/replay, a bad length or an
+        // unknown/ill-formed packet drops this client only. One v3 input packet per record.
+        var recv = est.recv
+        var lenBuf = [UInt8](repeating: 0, count: 4)
+        while readFully(conn.fd, &lenBuf, 4) {
+            let n = Int(UInt32(lenBuf[0]) << 24 | UInt32(lenBuf[1]) << 16 | UInt32(lenBuf[2]) << 8 | UInt32(lenBuf[3]))
+            guard n > V4.tagSize, n <= V4.maxClientRecord else { print("[server] bad record length, dropping client"); drop(conn); return }
+            var ct = [UInt8](repeating: 0, count: n)
+            guard readFully(conn.fd, &ct, n) else { drop(conn); return }
+            guard let p = recv.open(Data(ct)) else { print("[server] record failed authentication, dropping client"); drop(conn); return }
+            let b = [UInt8](p)
+            switch b[0] {
             case Proto.typeTouch:
-                var b = [UInt8](repeating: 0, count: 7)   // action, index, count, x(2), y(2)
-                guard readFully(conn.fd, &b, 7) else { drop(conn); return }
+                guard b.count == 8 else { print("[server] malformed touch packet, dropping client"); drop(conn); return }   // type, action, index, count, x(2), y(2)
                 // A replaced connection may still be draining its socket: only the current client drives input.
                 // The check and the dispatch are one critical section w.r.t. replacement (which swaps `current`
                 // under this same lock). onTouch only enqueues to the injector's serial queue, so holding the lock is cheap.
-                if let action = TouchEvent.Action(rawValue: b[0]) {
+                if let action = TouchEvent.Action(rawValue: b[1]) {
                     lock.lock()
                     if current === conn {
-                        onTouch?(TouchEvent(action: action, pointerIndex: b[1], pointerCount: b[2],
-                                            x: UInt16(b[3]) << 8 | UInt16(b[4]), y: UInt16(b[5]) << 8 | UInt16(b[6])))
+                        onTouch?(TouchEvent(action: action, pointerIndex: b[2], pointerCount: b[3],
+                                            x: UInt16(b[4]) << 8 | UInt16(b[5]), y: UInt16(b[6]) << 8 | UInt16(b[7])))
                     }
                     lock.unlock()
                 }
             case Proto.typeRequestKeyframe:
+                guard b.count == 1 else { print("[server] malformed keyframe request, dropping client"); drop(conn); return }
                 onKeyframeRequest?()
             default:
-                print("[server] unknown packet type \(type[0]), dropping client"); drop(conn); return
+                print("[server] unknown packet type \(b[0]), dropping client"); drop(conn); return
             }
         }
         drop(conn)
@@ -198,8 +228,8 @@ final class Server {
             lock.unlock()
             // Image before position (S10); a position that was overwritten while this job waited is never sent.
             var ok = true
-            if let img { ok = writeAll(conn.fd, img) }
-            if ok, let pos { ok = writeAll(conn.fd, pos); if ok { stats.cursorPacket() } }   // S11d (R4-003): count what was written
+            if let img { ok = sendRecord(conn, img) }
+            if ok, let pos { ok = sendRecord(conn, pos); if ok { stats.cursorPacket() } }   // S11d (R4-003): count what was written
             if !ok { drop(conn) }
             release(conn)
         }
@@ -248,8 +278,8 @@ final class Server {
         let enqueued = DispatchTime.now()
         sendQueue.async { [self] in
             var ok = true
-            if let cfgPacket { ok = writeAll(conn.fd, cfgPacket) }
-            if ok { ok = writeAll(conn.fd, packet) }
+            if let cfgPacket { ok = sendRecord(conn, cfgPacket) }
+            if ok { ok = sendRecord(conn, packet) }
             lock.lock(); conn.inFlight -= 1; lock.unlock()
             if ok {
                 stats.sentFrame(encodedToSentMs: Double(DispatchTime.now().uptimeNanoseconds - enqueued.uptimeNanoseconds) / 1e6)

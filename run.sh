@@ -41,15 +41,18 @@ if [ "${1:-}" = "--rebuild" ] || [ -z "$("$ADB" shell pm path "$PACKAGE" 2>/dev/
     "$HERE/android/build.sh" install
 fi
 
-# 5. Session token (S3): fresh per run, never printed. Handed to the host through a
-#    private launcher script that deletes itself, and to the app as an intent extra.
-TOKEN="$(openssl rand -hex 16)"
+# 5. Pairing (protocol v4, S4/S5): the host keeps a long-term identity key in the Keychain and, with TD_PAIR=1, issues a
+#    single-use pairing secret (valid 5 minutes). It writes the pairing URI to a private 0600 file instead of its terminal, so the
+#    secret never lands in $LOG; this script hands the URI to the app and deletes the file. Nothing secret is printed.
+PAIR_FILE="$(mktemp "${TMPDIR:-/tmp}/sparepane-pair.XXXXXX")"
+chmod 600 "$PAIR_FILE"
+trap 'rm -f "$PAIR_FILE"' EXIT
 LAUNCHER="$(mktemp "${TMPDIR:-/tmp}/sparepane-launch.XXXXXX")"
 chmod 600 "$LAUNCHER"
 cat > "$LAUNCHER" <<EOF
 #!/bin/sh
 rm -f "$LAUNCHER"
-export TD_TOKEN='$TOKEN'
+export TD_PAIR=1 TD_PAIR_FILE='$PAIR_FILE'
 cleanup() { "$ADB" reverse --remove tcp:$PORT >/dev/null 2>&1; }
 trap cleanup EXIT INT TERM
 echo "Sparepane host. Ctrl-C or close this window to stop."
@@ -70,10 +73,16 @@ done
 lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 \
     || die "host did not start; see $LOG and the $TERMINAL_APP window (permissions?)"
 
-# 8. Wake the tablet and start the app with the token. The app streams only while visible,
-#    so the screen must be on and unlocked before it starts.
+# 8. Wake the tablet and open the app with the pairing URI as intent data (an already paired app just ignores the extra secret).
+#    The app streams only while visible, so the screen must be on and unlocked before it starts.
 "$ADB" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 "$ADB" shell wm dismiss-keyguard >/dev/null 2>&1 || true
 sleep 0.5
-"$ADB" shell am start -n "$PACKAGE/.MainActivity" --es token "$TOKEN" >/dev/null
+for _ in $(seq 1 20); do [ -s "$PAIR_FILE" ] && break; sleep 0.25; done
+[ -s "$PAIR_FILE" ] || die "host did not produce a pairing URI; see $LOG"
+URI="$(cat "$PAIR_FILE")"
+case "$URI" in 'sparepane://pair?v=4&'*) ;; *) die "unexpected pairing URI from the host" ;; esac
+# One argument for the device shell: the URI is base64url / percent-encoded text, so only '&' needs the single quotes.
+"$ADB" shell am start -a android.intent.action.VIEW -d "'$URI'" -n "$PACKAGE/.MainActivity" >/dev/null
+rm -f "$PAIR_FILE"
 say "streaming. Arrange the display in System Settings -> Displays if needed."
