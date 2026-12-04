@@ -70,10 +70,11 @@ Both carry the identical v4 handshake and records; only the TCP endpoint differs
 **Mac listeners.** The USB listener is `127.0.0.1:7070` (reached through `adb reverse`) and always exists while the host runs. The
 **Wi-Fi listener** exists only while "Allow Wi-Fi connections" is on (menu bar toggle, persisted; the CLI host: `TD_WIFI=1`). It is one
 socket **per LAN IPv4 address, bound to that address** (never `INADDR_ANY`, never loopback), on the same port. LAN addresses are those
-of `en*` and `bridge*` interfaces that are up and running with a unicast IPv4 (not 0/8, loopback, 169.254/16, multicast or reserved);
-tunnels and VPNs (`utun*`, `ipsec*`, `ppp*`, `gif*`, `stf*`), `awdl*`/`llw*`, `anpi*` and the like are never listened on. The set is
+of `en*` and `bridge*` interfaces that are up and running with a **private/local** IPv4: RFC 1918 (10/8, 172.16/12, 192.168/16) or CGNAT
+(100.64/10). A public address on such an interface is never bound, and link-local 169.254/16 is excluded (it only appears when DHCP failed,
+so no tablet is there); tunnels and VPNs (`utun*`, `ipsec*`, `ppp*`, `gif*`, `stf*`), `awdl*`/`llw*`, `anpi*` and the like are never listened on. The set is
 re-evaluated on every network path change and every 5 s; a listener whose address went away is closed and the connection that arrived
-through it is cut; switching the option off closes every Wi-Fi listener, stops the Bonjour advertisement and cuts any Wi-Fi client. A
+through it is cut (a connection accepted just before its address was removed cannot become current either); a removed listener's socket is closed before the call returns, so switching the option off and on again re-binds at once; switching the option off closes every Wi-Fi listener, stops the Bonjour advertisement and cuts any Wi-Fi client. A
 Wi-Fi peer runs exactly the handshake above: the host hello is all an unauthenticated LAN peer can ever get, and the 8-connection
 pending cap and 3 s deadline apply per transport (a flood on the LAN cannot evict a USB handshake).
 
@@ -83,7 +84,7 @@ knows `currentTransport` (`usb` / `wifi`, which listener the current client came
 
 **Bonjour.** While the Wi-Fi listener runs the host registers `_sparepane._tcp` (dns_sd) on each LAN interface it listens on, port =
 the Wi-Fi port, instance name = the Mac name. TXT: `v=4`; `fp` = lower-case hex SHA-256 of the 65-byte host key `hs` (64 characters);
-`ip` = comma-separated LAN IPv4 list. TXT is **not authenticated**: the tablet only uses `fp` to pick which advertisement to try for
+`ip` = comma-separated LAN IPv4 list (whole addresses only, at most 255 bytes). A registration that fails is retried on the next evaluation (5 s). TXT is **not authenticated**: the tablet only uses `fp` to pick which advertisement to try for
 the Mac it is paired with; trust still comes from the host confirm under the pinned `hs`. A forged advertisement can at most make the
 tablet connect to the wrong endpoint, where it fails closed.
 

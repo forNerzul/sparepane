@@ -307,6 +307,7 @@ func runSelfTest() -> Never {
     if let cur = NSCursor.currentSystem, let arrow = renderCursor(cur) {   // informational: depends on the session
         print("INFO cursor: current system cursor renders \(arrow.width)x\(arrow.height) hotspot \(arrow.hotX),\(arrow.hotY)")
     } else { print("INFO cursor: current system cursor not readable here (the host falls back to the built-in arrow); the fixed-cursor checks above still ran") }
+    if selfTestSkips > 0 { print("SKIPPED \(selfTestSkips) check group(s) (see SKIP lines above)") }
     print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

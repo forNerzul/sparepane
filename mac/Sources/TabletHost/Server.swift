@@ -37,14 +37,32 @@ final class Server {
         var refs = 1              // reader thread + every queued send; guarded by Server.lock. fd is closed when it hits 0
         let transport: Transport
         let listenerIP: String?   // Wi-Fi: the LAN address it arrived on (the connection is cut when that address goes away)
-        init(fd: Int32, transport: Transport, listenerIP: String?) { self.fd = fd; self.transport = transport; self.listenerIP = listenerIP }
+        let listener: Listener?   // Wi-Fi: the exact listener it was accepted on (a re-bound address is a different listener)
+        init(fd: Int32, transport: Transport, listenerIP: String?, listener: Listener?) {
+            self.fd = fd; self.transport = transport; self.listenerIP = listenerIP; self.listener = listener
+        }
     }
 
-    /// One bound listening socket. `closing` is guarded by Server.lock; the accept loop closes the fd when it sees it.
+    /// One bound listening socket. `closing` and `exited` are guarded by Server.lock. Closing is requested by waking the accept loop
+    /// through a pipe (it never waits out its poll interval); the loop closes the listening fd and signals `done`, so a caller that
+    /// must re-bind the same address can wait for the fd to be gone.
     private final class Listener {
         let fd: Int32; let transport: Transport; let ip: String
         var closing = false
-        init(fd: Int32, transport: Transport, ip: String) { self.fd = fd; self.transport = transport; self.ip = ip }
+        var exited = false
+        let wakeRead: Int32, wakeWrite: Int32
+        let done = DispatchSemaphore(value: 0)
+        init(fd: Int32, transport: Transport, ip: String) {
+            self.fd = fd; self.transport = transport; self.ip = ip
+            var p: [Int32] = [-1, -1]
+            if pipe(&p) == 0 { _ = fcntl(p[1], F_SETFL, O_NONBLOCK) }
+            wakeRead = p[0]; wakeWrite = p[1]
+        }
+        /// Must hold Server.lock.
+        func requestCloseLocked() {
+            closing = true
+            if !exited, wakeWrite >= 0 { var b: UInt8 = 1; _ = write(wakeWrite, &b, 1) }
+        }
     }
 
     private let lock = NSLock()
@@ -108,8 +126,9 @@ final class Server {
         lock.lock()
         if stopped { lock.unlock(); return [] }
         let want = Set(addresses)
+        var closed: [Listener] = []
         for (ip, l) in wifiListeners where !want.contains(ip) {
-            l.closing = true
+            l.requestCloseLocked(); closed.append(l)
             wifiListeners[ip] = nil
             if let c = current, c.transport == .wifi, c.listenerIP == ip { shutdownLocked(c) }
             for c in pending where c.transport == .wifi && c.listenerIP == ip { shutdownLocked(c) }
@@ -117,6 +136,9 @@ final class Server {
         let missing = addresses.filter { wifiListeners[$0] == nil }
         wifiEnabled = !want.isEmpty
         lock.unlock()
+        // The old listening sockets must be closed before the same address is bound again (quick off/on): wait for each accept loop
+        // to close its fd. It is woken at once, so this is milliseconds; the bound is only a safety net.
+        for l in closed { _ = l.done.wait(timeout: .now() + 2) }
         var added: [(String, Listener)] = []
         for ip in missing {
             do {
@@ -126,7 +148,7 @@ final class Server {
         }
         lock.lock()
         for (ip, l) in added {
-            if stopped || !wifiEnabled || wifiListeners[ip] != nil { l.closing = true } else { wifiListeners[ip] = l }
+            if stopped || !wifiEnabled || wifiListeners[ip] != nil { l.requestCloseLocked() } else { wifiListeners[ip] = l }
         }
         let result = wifiListeners.keys.sorted()
         lock.unlock()
@@ -142,7 +164,7 @@ final class Server {
         lock.lock()
         stopped = true
         wifiEnabled = false
-        for (_, l) in wifiListeners { l.closing = true }
+        for (_, l) in wifiListeners { l.requestCloseLocked() }
         wifiListeners = [:]
         if let c = current { shutdownLocked(c) }
         for c in pending { shutdownLocked(c) }
@@ -156,14 +178,21 @@ final class Server {
 
     private func acceptLoop(_ listener: Listener) {
         let listenFD = listener.fd
-        defer { close(listenFD) }
+        defer {
+            lock.lock(); listener.exited = true; lock.unlock()
+            close(listenFD)
+            if listener.wakeRead >= 0 { close(listener.wakeRead) }
+            if listener.wakeWrite >= 0 { close(listener.wakeWrite) }
+            listener.done.signal()
+        }
         while true {
             lock.lock(); let done = stopped || listener.closing; lock.unlock()
             if done { return }
-            var p = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
-            let pr = poll(&p, 1, 250)   // wakes up regularly so stop() can end the loop (closing a listening fd under accept(2) is not reliable)
+            var p = [pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0), pollfd(fd: listener.wakeRead, events: Int16(POLLIN), revents: 0)]
+            let pr = poll(&p, 2, 250)   // the wake pipe ends the loop at once; the timeout is a backstop (closing a listening fd under accept(2) is not reliable)
             if pr == 0 || (pr < 0 && errno == EINTR) { continue }
             if pr < 0 { return }
+            if p[1].revents != 0 { return }
             let cfd = accept(listenFD, nil, nil)
             if cfd < 0 { if errno == EINTR || errno == EAGAIN || errno == ECONNABORTED { continue }; return }
             var one: Int32 = 1
@@ -171,7 +200,8 @@ final class Server {
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             var tv = timeval(tv_sec: 2, tv_usec: 0)   // a stuck peer must not block the sender forever
             setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            let conn = Conn(fd: cfd, transport: listener.transport, listenerIP: listener.transport == .wifi ? listener.ip : nil)
+            let conn = Conn(fd: cfd, transport: listener.transport, listenerIP: listener.transport == .wifi ? listener.ip : nil,
+                            listener: listener.transport == .wifi ? listener : nil)
             // A connection accepted just as Wi-Fi was switched off or its address went away must not slip through.
             lock.lock(); let dead = listener.closing || stopped; lock.unlock()
             if dead { close(cfd); continue }
@@ -188,6 +218,8 @@ final class Server {
     private func admissibleLocked(_ conn: Conn) -> Bool {
         if conn.transport == .usb { return true }
         if !wifiEnabled { return false }
+        // Its own listener must still be registered: a connection accepted just before its address was removed never becomes current.
+        guard let l = conn.listener, !l.closing, wifiListeners[l.ip] === l else { return false }
         if let c = current, c.transport == .usb { return false }
         return true
     }

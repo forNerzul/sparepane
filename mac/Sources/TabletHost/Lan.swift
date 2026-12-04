@@ -17,16 +17,19 @@ enum Lan {
         return prefixed("en") || prefixed("bridge")
     }
 
-    /// Unicast IPv4 that a tablet on the same network could use: not 0/8, loopback, link-local (169.254/16), multicast or reserved.
+    /// S6 "LAN only": private/local unicast IPv4 a tablet on the same network can use: RFC 1918 (10/8, 172.16/12, 192.168/16) and
+    /// CGNAT 100.64/10 (some routers and hotspots hand it out on the LAN side). Public addresses (an en* with a directly assigned
+    /// public IP) are never bound. Link-local 169.254/16 stays excluded: it only appears when DHCP failed, so no tablet is on it
+    /// and binding there would only widen exposure.
     static func isUsableLanIPv4(_ ip: String) -> Bool {
-        let p = ip.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ $0.count <= 3 && $0.allSatisfy(\.isASCII) }) else { return false }
+        let p = parts.compactMap { Int($0) }
         guard p.count == 4, p.allSatisfy({ (0...255).contains($0) }) else { return false }
-        if p[0] == 0 || p[0] == 127 || p[0] >= 224 { return false }
-        if p[0] == 169 && p[1] == 254 { return false }
-        return true
+        return p[0] == 10 || (p[0] == 172 && (16...31).contains(p[1])) || (p[0] == 192 && p[1] == 168) || (p[0] == 100 && (64...127).contains(p[1]))
     }
 
-    static func isPrivate(_ ip: String) -> Bool {
+    private static func rfc1918(_ ip: String) -> Bool {
         let p = ip.split(separator: ".").compactMap { Int($0) }
         guard p.count == 4 else { return false }
         return p[0] == 10 || (p[0] == 172 && (16...31).contains(p[1])) || (p[0] == 192 && p[1] == 168)
@@ -34,7 +37,7 @@ enum Lan {
 
     struct RawAddress { let name: String; let ip: String; let up: Bool; let running: Bool; let loopback: Bool }
 
-    /// The addresses to listen on, best first: RFC 1918 before public, then interface order (en0 before en1, bridge after en), then address.
+    /// The addresses to listen on, best first: RFC 1918 before CGNAT, then interface order (en0 before en1, bridge after en), then address.
     static func select(_ raw: [RawAddress]) -> [LanAddress] {
         func rank(_ n: String) -> (Int, Int) {
             let digits = Int(n.drop(while: { !$0.isNumber })) ?? 0
@@ -42,7 +45,8 @@ enum Lan {
         }
         let ok = raw.filter { $0.up && $0.running && !$0.loopback && isLanInterfaceName($0.name) && isUsableLanIPv4($0.ip) }
         let sorted = ok.sorted { a, b in
-            if isPrivate(a.ip) != isPrivate(b.ip) { return isPrivate(a.ip) }
+            let (pa, pb) = (rfc1918(a.ip), rfc1918(b.ip))
+            if pa != pb { return pa }
             let (ra, rb) = (rank(a.name), rank(b.name))
             if ra != rb { return ra < rb }
             return a.ip < b.ip
@@ -92,45 +96,75 @@ func fingerprintDisplay(_ publicKey: Data) -> String {
 /// One registration per LAN interface, so the service is never advertised on tunnels. TXT: v=4, fp=<hex SHA-256 of hs>, ip=<LAN IPv4 list>.
 final class BonjourAdvertiser {
     private let queue = DispatchQueue(label: "td.bonjour")
-    private var refs: [String: DNSServiceRef] = [:]    // ip -> registration
-    private var signature = ""
+    private var refs: [String: DNSServiceRef] = [:]    // ip -> registration that succeeded
+    private var signature = ""                         // what the live registrations advertise (port, key, addresses)
+    private var failedLogged = Set<String>()
     private let name: String
+    private let ifIndex: (String) -> UInt32
 
-    init(name: String = Host.current().localizedName ?? "Mac") {
+    init(name: String = Host.current().localizedName ?? "Mac", ifIndex: @escaping (String) -> UInt32 = { if_nametoindex($0) }) {
         self.name = String(PairingURI.truncatedUTF8(name, maxBytes: 60))
+        self.ifIndex = ifIndex
     }
 
-    func publish(port: UInt16, fingerprint: String, addresses: [LanAddress]) {
+    /// TXT values are at most 255 bytes: the `ip` list keeps whole addresses only (never cut mid-address), in the given order.
+    static func ipList(_ ips: [String], maxBytes: Int = 255) -> String {
+        var out = ""
+        for ip in ips {
+            let next = out.isEmpty ? ip : out + "," + ip
+            if next.utf8.count > maxBytes { break }
+            out = next
+        }
+        return out
+    }
+
+    /// Registers one service per address. The signature is only kept for registrations that succeeded: an address whose registration
+    /// failed (no interface index, dns_sd error) is retried on the next call, without touching the ones that work. Returns the
+    /// addresses that are registered afterwards.
+    @discardableResult
+    func publish(port: UInt16, fingerprint: String, addresses: [LanAddress]) -> [String] {
         queue.sync {
             let sig = "\(port)|\(fingerprint)|" + addresses.map { "\($0.name)=\($0.ip)" }.joined(separator: ",")
-            if sig == signature { return }
-            signature = sig
-            stopLocked()
-            let ips = addresses.map(\.ip).joined(separator: ",")
-            for a in addresses {
-                let idx = if_nametoindex(a.name)
-                guard idx != 0 else { continue }
-                var txt = TXTRecordRef()
-                var buf = [UInt8](repeating: 0, count: 512)
-                TXTRecordCreate(&txt, UInt16(buf.count), &buf)
-                for (k, v) in [("v", "4"), ("fp", fingerprint), ("ip", ips)] {
-                    let bytes = Array(v.utf8)
-                    TXTRecordSetValue(&txt, k, UInt8(min(bytes.count, 255)), bytes)
-                }
-                var ref: DNSServiceRef?
-                let err = DNSServiceRegister(&ref, 0, idx, name, "_sparepane._tcp", nil, nil, port.bigEndian,
-                                             TXTRecordGetLength(&txt), TXTRecordGetBytesPtr(&txt), nil, nil)
-                TXTRecordDeallocate(&txt)
-                if err == kDNSServiceErr_NoError, let ref {
-                    DNSServiceSetDispatchQueue(ref, queue)
+            if sig != signature { stopLocked(); signature = sig; failedLogged = [] }
+            let ips = Self.ipList(addresses.map(\.ip))
+            for a in addresses where refs[a.ip] == nil {
+                if let ref = register(a, port: port, fingerprint: fingerprint, ips: ips) {
                     refs[a.ip] = ref
+                    failedLogged.remove(a.ip)
                     print("[bonjour] advertising _sparepane._tcp on \(a.name) (\(a.ip):\(port))")
-                } else { print("[bonjour] could not advertise on \(a.name): error \(err)") }
+                }
             }
+            return addresses.map(\.ip).filter { refs[$0] != nil }
         }
     }
 
-    func stop() { queue.sync { signature = ""; stopLocked() } }
+    private func logFailure(_ a: LanAddress, _ why: String) {
+        if failedLogged.insert(a.ip).inserted { print("[bonjour] could not advertise on \(a.name): \(why) (will retry)") }
+    }
+
+    private func register(_ a: LanAddress, port: UInt16, fingerprint: String, ips: String) -> DNSServiceRef? {
+        let idx = ifIndex(a.name)
+        guard idx != 0 else { logFailure(a, "no interface index"); return nil }
+        // A nil buffer makes dns_sd allocate (and grow) the TXT storage itself; TXTRecordDeallocate frees it. A caller-supplied buffer
+        // would have to outlive every TXTRecord* call, which an inout-to-pointer argument does not guarantee.
+        var txt = TXTRecordRef()
+        TXTRecordCreate(&txt, 0, nil)
+        defer { TXTRecordDeallocate(&txt) }
+        for (k, v) in [("v", "4"), ("fp", fingerprint), ("ip", ips)] {
+            let bytes = Array(v.utf8)
+            guard bytes.count <= 255 else { logFailure(a, "TXT value \(k) too long"); return nil }
+            let e = TXTRecordSetValue(&txt, k, UInt8(bytes.count), bytes)
+            guard e == kDNSServiceErr_NoError else { logFailure(a, "TXT \(k): error \(e)"); return nil }
+        }
+        var ref: DNSServiceRef?
+        let err = DNSServiceRegister(&ref, 0, idx, name, "_sparepane._tcp", nil, nil, port.bigEndian,
+                                     TXTRecordGetLength(&txt), TXTRecordGetBytesPtr(&txt), nil, nil)
+        guard err == kDNSServiceErr_NoError, let ref else { logFailure(a, "error \(err)"); return nil }
+        DNSServiceSetDispatchQueue(ref, queue)
+        return ref
+    }
+
+    func stop() { queue.sync { signature = ""; failedLogged = []; stopLocked() } }
 
     private func stopLocked() {
         for (_, r) in refs { DNSServiceRefDeallocate(r) }
@@ -144,7 +178,7 @@ final class BonjourAdvertiser {
 final class WifiController {
     private let server: Server
     private let auth: HostAuth
-    private let advertiser = BonjourAdvertiser()
+    private let advertiser: BonjourAdvertiser
     private let monitor = NWPathMonitor()
     private var timer: DispatchSourceTimer?
     private(set) var enabled: Bool
@@ -154,8 +188,9 @@ final class WifiController {
     var onChange: (() -> Void)?
     private let lister: () -> [LanAddress]
 
-    init(server: Server, auth: HostAuth, enabled: Bool, lister: @escaping () -> [LanAddress] = Lan.current) {
-        self.server = server; self.auth = auth; self.enabled = enabled; self.lister = lister
+    init(server: Server, auth: HostAuth, enabled: Bool, lister: @escaping () -> [LanAddress] = Lan.current,
+         advertiser: BonjourAdvertiser = BonjourAdvertiser()) {
+        self.advertiser = advertiser; self.server = server; self.auth = auth; self.enabled = enabled; self.lister = lister
     }
 
     func start() {
