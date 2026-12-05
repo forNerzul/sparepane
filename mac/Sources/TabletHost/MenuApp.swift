@@ -144,7 +144,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                hostKey: auth.identity.publicKey, secret: auth.secrets.issue())
     }
 
+    @objc private func toggleHostFromMenu() { toggleHost() }
+
+    /// True while a start runs in the background (ignore further clicks until it finishes).
+    private var starting = false
+
     @objc private func toggleHost() {
+        guard !starting else { return }
         loadAuth()
         guard let runtime else { failure = authError; refresh(); return }
         if runtime.isRunning {
@@ -153,11 +159,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pairingWindow?.close()
             snapshot = nil
         } else {
+            // Start off the main thread: macOS brings the new virtual display online only while the main thread is free, so a
+            // start that blocks it (as a menu click did) never sees the display and fails with "current mode none".
             failure = nil
-            do {
-                try runtime.start()
-                usb?.start()
-            } catch { failure = error.localizedDescription }
+            starting = true
+            refresh()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var err: String?
+                do { try runtime.start() } catch { err = error.localizedDescription }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.starting = false
+                    if let err { self.failure = err } else { self.usb?.start() }
+                    self.refresh()
+                }
+            }
+            return
         }
         refresh()
     }
@@ -220,7 +237,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func buildMenu() {
         for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem] { i.isEnabled = false }
         wifiToggleItem.title = L(.allowWifi); wifiToggleItem.action = #selector(toggleWifi); wifiToggleItem.target = self
-        toggleItem.action = #selector(toggleHost); toggleItem.target = self
+        toggleItem.action = #selector(toggleHostFromMenu); toggleItem.target = self
         pairItem.title = L(.pairScreen); pairItem.action = #selector(showPairing); pairItem.target = self
         pairedItem.title = L(.pairedScreens); pairedItem.submenu = pairedMenu
         devicesItem.title = L(.devices); devicesItem.submenu = devicesMenu; devicesMenu.autoenablesItems = false
