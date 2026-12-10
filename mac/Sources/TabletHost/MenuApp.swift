@@ -38,6 +38,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Menu items updated in place while the menu is open.
     private let stateItem = NSMenuItem(), tabletItem = NSMenuItem(), usbItem = NSMenuItem(), wifiItem = NSMenuItem(), wifiToggleItem = NSMenuItem()
+    private let hidpiItem = NSMenuItem(), hidpiMenu = NSMenu()
+    private let hidpiModes: [(HiDPIMode, Str)] = [(.auto, .hidpiAuto), (.on, .hidpiOn), (.off, .hidpiOff)]
     private let videoItem = NSMenuItem(), pointerItem = NSMenuItem()
     private let toggleItem = NSMenuItem(), pairItem = NSMenuItem(), pairedItem = NSMenuItem()
     private let screenItem = NSMenuItem(), axItem = NSMenuItem(), loginItem = NSMenuItem(), quitItem = NSMenuItem()
@@ -97,7 +99,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let paired = try PairedStore(store("paired-clients"))
             let a = HostAuth(identity: identity, paired: paired, secrets: PairingSecrets())
             auth = a; authError = nil
-            let rt = HostRuntime(port: port, auth: a, wifiEnabled: wifiPreference)
+            let rt = HostRuntime(port: port, auth: a, wifiEnabled: wifiPreference, hidpiMode: hidpiCurrent)
             rt.onChange = { [weak self] in self?.refresh() }
             rt.onStats = { [weak self] s in self?.snapshot = s; self?.refreshStats() }
             rt.onFailure = { [weak self] m in self?.hostFailed(m) }
@@ -126,6 +128,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wifiPreference: Bool {
         if let v = env["TD_WIFI"] { return v != "0" }
         return UserDefaults.standard.object(forKey: AppController.wifiKey) as? Bool ?? true
+    }
+
+    /// HiDPI mode: persisted ("auto" | "on" | "off", default auto). TD_HIDPI overrides it (invalid -> warning and auto) without saving.
+    private static let hidpiKey = "hidpiMode"
+    private var hidpiPreference: HiDPIMode {
+        let e = HiDPIMode.fromEnv(env["TD_HIDPI"])
+        if let w = e.warning { print("[app] \(w)") }
+        if let m = e.mode { return m }
+        return UserDefaults.standard.string(forKey: AppController.hidpiKey).flatMap(HiDPIMode.init(rawValue:)) ?? .auto
+    }
+    private lazy var hidpiCurrent: HiDPIMode = hidpiPreference
+
+    @objc private func chooseHiDPI(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = HiDPIMode(rawValue: raw), m != hidpiCurrent else { return }
+        hidpiCurrent = m
+        UserDefaults.standard.set(m.rawValue, forKey: AppController.hidpiKey)
+        runtime?.setHiDPIMode(m)
+        refresh()
     }
 
     @objc private func toggleWifi() {
@@ -237,6 +257,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func buildMenu() {
         for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem] { i.isEnabled = false }
         wifiToggleItem.title = L(.allowWifi); wifiToggleItem.action = #selector(toggleWifi); wifiToggleItem.target = self
+        hidpiItem.title = L(.hidpiMenu); hidpiItem.submenu = hidpiMenu
+        for (m, k) in hidpiModes {
+            let it = NSMenuItem(title: L(k), action: #selector(chooseHiDPI(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = m.rawValue; hidpiMenu.addItem(it)
+        }
         toggleItem.action = #selector(toggleHostFromMenu); toggleItem.target = self
         pairItem.title = L(.pairScreen); pairItem.action = #selector(showPairing); pairItem.target = self
         pairedItem.title = L(.pairedScreens); pairedItem.submenu = pairedMenu
@@ -247,7 +272,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quitItem.title = L(.quit); quitItem.action = #selector(quit); quitItem.target = self; quitItem.keyEquivalent = "q"
         menu.delegate = self
         menu.autoenablesItems = false
-        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, wifiToggleItem, pairedItem, devicesItem,
+        for i in [stateItem, tabletItem, usbItem, wifiItem, videoItem, pointerItem, .separator(), toggleItem, pairItem, wifiToggleItem, hidpiItem, pairedItem, devicesItem,
                   sepPermissions, screenItem, axItem, .separator(), loginItem, .separator(), quitItem] { menu.addItem(i) }
     }
 
@@ -300,6 +325,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if running, let usb, !usb.hasBundledApk, usbStatus == .noDevice { usbItem.title = u + L(.usbNoApkHint) }
         wifiItem.title = localizedWifiStatus(runtime?.wifiStatusText ?? ""); wifiItem.isHidden = !running
         wifiToggleItem.state = (runtime?.wifiEnabled ?? wifiPreference) ? .on : .off
+        for it in hidpiMenu.items { it.state = (it.representedObject as? String) == hidpiCurrent.rawValue ? .on : .off }
         refreshStats()
         toggleItem.title = running ? L(.stop) : L(.start)
         toggleItem.isEnabled = true

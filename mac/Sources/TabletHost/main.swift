@@ -44,7 +44,10 @@ let server = Server(port: port, width: UInt16(initialPlan.streamWidth), height: 
 // TD_SYNTHETIC=1: test pattern instead of capture; TD_NO_CAPTURE=1: no capture (diagnostics: display + listener without Screen Recording permission).
 let sourceKind: StreamPipeline.Source = ProcessInfo.processInfo.environment["TD_SYNTHETIC"] != nil ? .synthetic
     : (ProcessInfo.processInfo.environment["TD_NO_CAPTURE"] != nil ? .none : .capture)
-let pipeline = StreamPipeline(server: server, stats: stats, source: sourceKind)
+// TD_HIDPI=auto|on|off: HiDPI mode of the virtual display (invalid -> warning and auto).
+let hidpiEnv = HiDPIMode.fromEnv(ProcessInfo.processInfo.environment["TD_HIDPI"])
+if let w = hidpiEnv.warning { print("[host] \(w)") }
+let pipeline = StreamPipeline(server: server, stats: stats, source: sourceKind, hidpiMode: hidpiEnv.mode ?? .auto)
 pipeline.install()
 // T3: touch -> mouse injection (S4). Only fed by the loopback server; ignored if Accessibility is missing.
 server.onDisconnect = { pipeline.releaseInput() }

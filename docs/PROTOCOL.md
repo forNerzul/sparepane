@@ -71,6 +71,13 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
   `DisplayPlanner`): sides are rounded down to even. A panel whose long side is at most 1920 gets a 1:1 display (logical = panel =
   stream; the 1280x800 tablet is unchanged). A denser panel gets a HiDPI display (logical = panel / 2, framebuffer = panel) and the
   stream is that framebuffer scaled to a long side of 1920 with the same aspect (2640x1080 -> logical 1320x540, stream 1920x786).
+  The HiDPI setting (`HiDPIMode`: menu bar HiDPI Auto/On/Off, `TD_HIDPI=auto|on|off`) changes the rule: **auto** is the one above; **off**
+  is always 1:1 (logical = panel); **on** is HiDPI at 127 points per inch: logical width = even(round(width_mm / 25.4 * 127)) clamped
+  to 640..panel width, logical height by the panel aspect, framebuffer = 2x logical, stream = the panel capped to a long side of 1920
+  (1280x800, 172x108 mm -> logical 860x538, framebuffer 1720x1076, stream 1280x800). The virtual display's physical size is the
+  hello's real size (v5) or, when absent or implausible, the estimate 217.5 mm per 1280 logical points of the auto layout (height by
+  aspect). Changing the mode while a client is connected rebuilds the display and drops the client; it reconnects and gets the new
+  host hello size.
   The same plan keeps the existing display; a different one (tablet -> phone) rebuilds it, one client at a time. The pointer packets
   and the cursor image are in stream pixels too (the cursor image is scaled by stream pixels per display point).
 - Limits: the host accepts client records of 17 to 1024 bytes (ciphertext + tag) and sends records of at most 16 MiB including the tag (`length ≤ 16 777 216`); a client
@@ -206,6 +213,6 @@ secret is needed.
 
 ## Diagnostics (host binary)
 
-`TD_WIFI=1` (CLI host only: enable the Wi-Fi listener + Bonjour; the menu bar app uses its toggle, `TD_WIFI=0/1` overrides it there), `TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`, `TD_QR_PNG=<path>`: the pairing window's QR as a PNG, for decode tests), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
+`TD_HIDPI=auto|on|off` (HiDPI mode of the virtual display; the menu bar app persists it and the variable overrides it without saving; invalid: warning and auto), `TD_WIFI=1` (CLI host only: enable the Wi-Fi listener + Bonjour; the menu bar app uses its toggle, `TD_WIFI=0/1` overrides it there), `TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`, `TD_QR_PNG=<path>`: the pairing window's QR as a PNG, for decode tests), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
 `TD_GEN_V4_VECTORS=1` (prints `docs/protocol-v4-vectors.json`), `TD_CRYPTO_HELPER=1` (line-protocol crypto helper used by
 `mac/tests/server_probe.py`, which has no P-256/AES-GCM library available), `TD_SELFTEST=1`.

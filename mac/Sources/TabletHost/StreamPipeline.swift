@@ -24,9 +24,13 @@ final class StreamPipeline {
     private var generation = 0
     private var stopped = false
     private(set) var plan: DisplayPlan?
+    private var lastPanel: ClientPanel?
+    private var hidpiMode: HiDPIMode
     var displayID: CGDirectDisplayID? { display?.displayID }
 
-    init(server: Server, stats: Stats, source: Source) { self.server = server; self.stats = stats; self.source = source }
+    init(server: Server, stats: Stats, source: Source, hidpiMode: HiDPIMode = .auto) {
+        self.server = server; self.stats = stats; self.source = source; self.hidpiMode = hidpiMode
+    }
 
     private var encoder: Encoder? { lock.lock(); defer { lock.unlock() }; return _encoder }
     private var injector: InputInjector? { lock.lock(); defer { lock.unlock() }; return _injector }
@@ -49,13 +53,31 @@ final class StreamPipeline {
     /// Pipeline queue: the stream size for this client's panel, nil if the display could not be built.
     private func reconfigure(panel: ClientPanel) -> (UInt16, UInt16)? {
         guard !stopped else { return nil }
-        let p = DisplayPlanner.plan(panelWidth: panel.width, panelHeight: panel.height)
+        lastPanel = panel
+        let p = DisplayPlanner.plan(panel: panel, mode: hidpiMode)
         do { try build(plan: p) } catch {
             print("[display] cannot configure for panel \(panel.width)x\(panel.height): \(error.localizedDescription)")
             if self.plan == nil { server.dropCurrent() }   // the old pipeline is gone: do not leave its client frozen
             return nil
         }
         return (UInt16(p.streamWidth), UInt16(p.streamHeight))
+    }
+
+    /// Changes the HiDPI mode (any thread; runs on the pipeline queue). When a client is connected and the plan for its panel changes,
+    /// the client is dropped; its reconnect rebuilds the pipeline and receives the new host hello size. Without a client the next
+    /// connection simply uses the new mode.
+    func setHiDPIMode(_ mode: HiDPIMode) {
+        queue.async { [self] in
+            guard !stopped, mode != hidpiMode else { return }
+            hidpiMode = mode
+            guard server.hasClient, let panel = lastPanel else { return }
+            let p = DisplayPlanner.plan(panel: panel, mode: mode)
+            guard p != plan else { return }
+            // Drop only: the reconnect goes through Server.panelLock -> reconfigure, which rebuilds for the new mode. Rebuilding here would
+            // swap the encoder under the connected client (frames of the new size before its hello) outside that lock.
+            print("[display] HiDPI \(mode.rawValue): reconnecting the client to apply it")
+            server.dropCurrent()
+        }
     }
 
     /// Builds (or rebuilds) display, encoder, capture, injector and pointer tracker for `plan`.

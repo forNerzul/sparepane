@@ -42,13 +42,15 @@ enum Str: CaseIterable {
     case removeTitle, removeInfo, remove, cancel, thisScreen, removeFailed, loginFailed, loginFailedInfo
     // pairing window
     case pairWindowTitle, pairBody, newCode, qrLabel, macKey, macKeyTip, codeExpired, codeValid, wifiOffNote
+    // HiDPI submenu
+    case hidpiMenu, hidpiAuto, hidpiOn, hidpiOff
     // host-provided Wi-Fi lines (translated here because they come from Lan/HostRuntime)
     case wifiOff, wifiNoNetwork, wifiStartsWithHost
 
     /// Strings that are legitimately identical in both languages.
     var sameInBothLanguages: Bool {
         switch self {
-        case .failed, .usbProblem: return true   // "Error: %@" / "USB: %@"
+        case .failed, .usbProblem, .hidpiMenu, .hidpiAuto: return true   // "Error: %@" / "USB: %@"
         default: return false
         }
     }
@@ -85,6 +87,10 @@ enum Str: CaseIterable {
         case .noPairedScreens: return "No paired screens"
         case .removePairedItem: return "Remove %@ (paired %@)…"
         case .allowWifi: return "Allow Wi-Fi connections"
+        case .hidpiMenu: return "HiDPI"
+        case .hidpiAuto: return "Auto"
+        case .hidpiOn: return "On"
+        case .hidpiOff: return "Off"
         case .openAtLogin: return "Open at login"
         case .quit: return "Quit Sparepane"
         case .grantScreenRecording: return "Grant Screen Recording…"
@@ -157,6 +163,10 @@ enum Str: CaseIterable {
         case .noPairedScreens: return "No hay pantallas emparejadas"
         case .removePairedItem: return "Quitar %@ (emparejada %@)…"
         case .allowWifi: return "Permitir conexiones por Wi-Fi"
+        case .hidpiMenu: return "HiDPI"
+        case .hidpiAuto: return "Auto"
+        case .hidpiOn: return "Sí"
+        case .hidpiOff: return "No"
         case .openAtLogin: return "Abrir al iniciar sesión"
         case .quit: return "Salir de Sparepane"
         case .grantScreenRecording: return "Permitir grabación de pantalla…"

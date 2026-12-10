@@ -22,7 +22,18 @@ final class HostRuntime {
     /// "Allow Wi-Fi connections" (persisted by the app). Changing it takes effect immediately while the host runs.
     private(set) var wifiEnabled: Bool
 
-    init(port: UInt16, auth: HostAuth, wifiEnabled: Bool = true) { self.port = port; self.auth = auth; self.wifiEnabled = wifiEnabled }
+    /// HiDPI mode for the virtual display (persisted by the app). Changing it while a tablet is connected reconnects it (S3).
+    private(set) var hidpiMode: HiDPIMode
+
+    init(port: UInt16, auth: HostAuth, wifiEnabled: Bool = true, hidpiMode: HiDPIMode = .auto) {
+        self.port = port; self.auth = auth; self.wifiEnabled = wifiEnabled; self.hidpiMode = hidpiMode
+    }
+
+    func setHiDPIMode(_ mode: HiDPIMode) {
+        hidpiMode = mode
+        pipeline?.setHiDPIMode(mode)   // pipeline queue: rebuilds and drops the client only if its plan changes
+        onChange?()
+    }
 
     func setWifiEnabled(_ on: Bool) {
         wifiEnabled = on
@@ -54,7 +65,7 @@ final class HostRuntime {
         stats.printReports = false
         let server = Server(port: port, width: UInt16(plan.streamWidth), height: UInt16(plan.streamHeight), auth: auth, stats: stats)
         let source: StreamPipeline.Source = env["TD_SYNTHETIC"] != nil ? .synthetic : (env["TD_NO_CAPTURE"] != nil ? .none : .capture)
-        let pipeline = StreamPipeline(server: server, stats: stats, source: source)
+        let pipeline = StreamPipeline(server: server, stats: stats, source: source, hidpiMode: hidpiMode)
         pipeline.install()
         generation += 1
         let gen = generation
