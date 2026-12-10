@@ -1,7 +1,7 @@
 # Live probe for the Wi-Fi listener (T4, S3/S6): talks to a fresh host from the Mac's LAN address, not from loopback.
 #
 # Starts its own hosts (in-memory identity, synthetic video, never the Keychain or port 7070):
-#   host A: TD_WIFI=1  -> the LAN address accepts the v4 handshake; an unauthenticated LAN peer gets nothing beyond the host hello;
+#   host A: TD_WIFI=1  -> the LAN address accepts the v5 handshake; an unauthenticated LAN peer gets nothing beyond the host hello;
 #                         the listening sockets of the process are 127.0.0.1 plus LAN addresses only (no wildcard);
 #                         a Wi-Fi client never replaces a current USB client, a USB client replaces a Wi-Fi one.
 #   host B: TD_WIFI=0  -> the LAN address refuses the connection; loopback (USB) still works.
@@ -83,7 +83,7 @@ class Client:
         c.cs_priv, c.cs_pub = cs or keygen(); c.mode = mode; c.hs_pub = hs_pub
         c.sock = socket.create_connection((via, port), timeout=3, source_address=(via, 0))
         ce_priv, ce_pub = keygen()
-        ch = b"SPNE" + struct.pack(">HHHB", 4, 1280, 800, mode) + ce_pub + c.cs_pub; c.sock.sendall(ch)
+        ch = b"SPNE" + struct.pack(">HHHB", 5, 1280, 800, mode) + ce_pub + c.cs_pub + struct.pack(">HH", 1720, 1080); c.sock.sendall(ch)
         hh = recvn(c.sock, 71, 4); assert len(hh) == 71, "no host hello"
         c.th = hashlib.sha256(ch + hh).digest(); he = hh[6:]
         ikm = ecdh(ce_priv, he) + ecdh(c.cs_priv, he) + ecdh(ce_priv, hs_pub) + (secret if mode == 1 else b"")
@@ -136,7 +136,7 @@ try:
     u = Client(PORT, hs, 1, secret=os.urandom(32)); u.confirm(); n, ok = u.result(3)
     chk("wrong pairing secret over LAN: nothing after the host hello", n == 0 and not ok, (n, ok))
     s = socket.create_connection((LAN, PORT), timeout=3, source_address=(LAN, 0))
-    ce_priv, ce_pub = keygen(); s.sendall(b"SPNE" + struct.pack(">HHHB", 4, 1280, 800, 0) + ce_pub + keygen()[1]); h = recvn(s, 71, 3)
+    ce_priv, ce_pub = keygen(); s.sendall(b"SPNE" + struct.pack(">HHHB", 5, 1280, 800, 0) + ce_pub + keygen()[1] + struct.pack(">HH", 1720, 1080)); h = recvn(s, 71, 3)
     s.sendall(os.urandom(32)); d = drain(s, 3); s.close()
     chk("random confirm: host hello (71 bytes) then nothing", len(h) == 71 and len(d) == 0, (len(h), len(d)))
     # the paired Wi-Fi client is unaffected by those

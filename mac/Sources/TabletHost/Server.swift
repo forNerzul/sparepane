@@ -19,7 +19,7 @@ final class Server {
     /// S2: called (on the connection's thread, outside every lock) once a client authenticated and BEFORE it becomes current, with its
     /// panel size from the hello. Reconfigures display/capture/encoder for it and returns the stream size to announce; nil rejects
     /// the client. Calls are serialized (one client at a time). Unset (self-tests): the stream size given at init is kept.
-    var onClientPanel: ((UInt16, UInt16) -> (UInt16, UInt16)?)?
+    var onClientPanel: ((ClientPanel) -> (UInt16, UInt16)?)?
     private let panelLock = NSLock()   // held from the panel callback until the client became current (order: panelLock, then lock)
 
     /// Called when the client asks for (or connects and needs) a keyframe.
@@ -308,8 +308,9 @@ final class Server {
         // A client that will not be admitted (Wi-Fi while USB is current, server stopped) must never reconfigure the display.
         lock.lock(); let admit = !stopped && admissibleLocked(conn); lock.unlock()
         if !admit { panelLock.unlock(); return }
+        let panel = ClientPanel(width: Int(w), height: Int(h), widthMM10: est.widthMM10, heightMM10: est.heightMM10)
         if let onClientPanel {
-            guard let (sw, sh) = onClientPanel(w, h) else { panelLock.unlock(); print("[server] cannot set up the display for this client, dropping it"); return }
+            guard let (sw, sh) = onClientPanel(panel) else { panelLock.unlock(); print("[server] cannot set up the display for this client, dropping it"); return }
             lock.lock(); streamWidth = sw; streamHeight = sh; lock.unlock()
         }
 
@@ -337,7 +338,7 @@ final class Server {
         lock.unlock()
         panelLock.unlock()   // the new client is current: the next one may reconfigure
         if old != nil { onDisconnect?() }
-        print("[server] client connected over \(conn.transport == .usb ? "USB" : "Wi-Fi") (panel \(w)x\(h), stream \(helloW)x\(helloH), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
+        print("[server] client connected over \(conn.transport == .usb ? "USB" : "Wi-Fi") (panel \(w)x\(h)\(panel.widthMM.map { ", \($0) x \(panel.heightMM ?? 0) mm" } ?? ""), stream \(helloW)x\(helloH), \(est.mode == V4.modePairing ? "pairing" : "paired"))")
         onConnect?()
         onKeyframeRequest?()
 

@@ -36,22 +36,22 @@ final class StreamPipeline {
     func install() {
         server.onKeyframeRequest = { [weak self] in self?.encoder?.requestKeyframe() }
         server.onTouch = { [weak self] in self?.injector?.handle($0) }
-        server.onClientPanel = { [weak self] w, h in
+        server.onClientPanel = { [weak self] panel in
             guard let self else { return nil }
             var result: (UInt16, UInt16)?
             let done = DispatchSemaphore(value: 0)
-            self.queue.async { result = self.reconfigure(panelWidth: Int(w), panelHeight: Int(h)); done.signal() }
+            self.queue.async { result = self.reconfigure(panel: panel); done.signal() }
             guard done.wait(timeout: .now() + 20) == .success else { print("[display] reconfiguration timed out"); return nil }
             return result
         }
     }
 
     /// Pipeline queue: the stream size for this client's panel, nil if the display could not be built.
-    private func reconfigure(panelWidth: Int, panelHeight: Int) -> (UInt16, UInt16)? {
+    private func reconfigure(panel: ClientPanel) -> (UInt16, UInt16)? {
         guard !stopped else { return nil }
-        let p = DisplayPlanner.plan(panelWidth: panelWidth, panelHeight: panelHeight)
+        let p = DisplayPlanner.plan(panelWidth: panel.width, panelHeight: panel.height)
         do { try build(plan: p) } catch {
-            print("[display] cannot configure for panel \(panelWidth)x\(panelHeight): \(error.localizedDescription)")
+            print("[display] cannot configure for panel \(panel.width)x\(panel.height): \(error.localizedDescription)")
             if self.plan == nil { server.dropCurrent() }   // the old pipeline is gone: do not leave its client frozen
             return nil
         }

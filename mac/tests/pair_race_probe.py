@@ -72,7 +72,7 @@ class Client:
         c.cs_priv, c.cs_pub = cs or keygen(); c.mode = mode
         c.sock = socket.create_connection(("127.0.0.1", PORT), timeout=3)
         ce_priv, ce_pub = keygen()
-        ch = b"SPNE" + struct.pack(">HHHB", 4, 1280, 800, mode) + ce_pub + c.cs_pub; c.sock.sendall(ch)
+        ch = b"SPNE" + struct.pack(">HHHB", 5, 1280, 800, mode) + ce_pub + c.cs_pub + struct.pack(">HH", 1720, 1080); c.sock.sendall(ch)
         hh = recvn(c.sock, 71, 4); assert len(hh) == 71, "no host hello"
         c.th = hashlib.sha256(ch + hh).digest(); he = hh[6:]
         ikm = ecdh(ce_priv, he) + ecdh(c.cs_priv, he) + ecdh(ce_priv, HS_PUB) + (secret if mode == 1 else b"")

@@ -3,107 +3,108 @@
     {
       "c2h_records" : [
         {
-          "ciphertext_tag" : "33a8dc03a223134d00b5574b4865037f69c229c6d177ad12",
+          "ciphertext_tag" : "9679767743ff9e491958859cfcd053fd0c18feba135a47ae",
           "counter" : 0,
           "nonce" : "433248000000000000000000",
           "plaintext" : "0a000001012c00c8",
-          "wire" : "0000001833a8dc03a223134d00b5574b4865037f69c229c6d177ad12"
+          "wire" : "000000189679767743ff9e491958859cfcd053fd0c18feba135a47ae"
         },
         {
-          "ciphertext_tag" : "64f4d0d4cac542ddd6421d3c2e4365010b",
+          "ciphertext_tag" : "68c31e827c4fab0de42eb9ccc91890a5f6",
           "counter" : 1,
           "nonce" : "433248000000000000000001",
           "plaintext" : "0b",
-          "wire" : "0000001164f4d0d4cac542ddd6421d3c2e4365010b"
+          "wire" : "0000001168c31e827c4fab0de42eb9ccc91890a5f6"
         }
       ],
-      "client_hello" : "53504e4500040500032000040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e579404d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+      "client_hello" : "53504e4500050500032000040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e579404d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c9128506b80438",
       "ecdh_ce_he" : "39a10ced504c975c9e089753c8250af85a2521eaa13d721f3395bc7bb45b92f5",
       "ecdh_ce_hs" : "e2307aa1e29d7f77cc93c8e0dd3785b47ce4380e007108fbe76cef8a56bb6112",
       "ecdh_cs_he" : "5f1c591a4bba11bee0d5a2a642eef6385d59aab8d6a6f151d8d857e2e822a67f",
       "h2c_records" : [
         {
-          "ciphertext_tag" : "d6b40b507c619cecb7669aed7d739ecfb2eeaddb2c15709b8d67",
+          "ciphertext_tag" : "e1468a105961436a18881d8b3a80826a9f6d120f3281eceb064b",
           "counter" : 0,
           "nonce" : "483243000000000000000000",
           "plaintext" : "54445350000305000320",
-          "wire" : "0000001ad6b40b507c619cecb7669aed7d739ecfb2eeaddb2c15709b8d67"
+          "wire" : "0000001ae1468a105961436a18881d8b3a80826a9f6d120f3281eceb064b"
         },
         {
-          "ciphertext_tag" : "c2a28f0a10b07c87a31dd27e88e6956970c745bf83a6",
+          "ciphertext_tag" : "dbb73c304d99f8139c92918188d388a7c5f458bf257c",
           "counter" : 1,
           "nonce" : "483243000000000000000001",
           "plaintext" : "0301012c00c8",
-          "wire" : "00000016c2a28f0a10b07c87a31dd27e88e6956970c745bf83a6"
+          "wire" : "00000016dbb73c304d99f8139c92918188d388a7c5f458bf257c"
         }
       ],
-      "hmac_client" : "6b2e80bb3a0261f60e03fc596ea5862e4ffffbcbbb4d356cfbc8e299cd209272",
-      "hmac_host" : "9fafbdfa9c6861338550c67b211cc2f88c21ff16d95f353a00ae68486787f4a8",
-      "host_hello" : "53504e4500040451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
+      "hmac_client" : "c6c1bac61d054ed6eb2d772d1594d5aa01fab7dec7ba584d6ebf67f1e69878da",
+      "hmac_host" : "2c36c6bacf8f4fa54c3569b92d51a35e491d6117b1b942cdd0a13496b1b3f8d1",
+      "host_hello" : "53504e4500050451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
       "ikm" : "39a10ced504c975c9e089753c8250af85a2521eaa13d721f3395bc7bb45b92f55f1c591a4bba11bee0d5a2a642eef6385d59aab8d6a6f151d8d857e2e822a67fe2307aa1e29d7f77cc93c8e0dd3785b47ce4380e007108fbe76cef8a56bb6112",
-      "k_c2h" : "72e9f4d573efca6964db14848c464344f5d65b216a99366dc4f1e0b1048dc187",
-      "k_h2c" : "ebf8f3c9ef02f228e9e05f9f13ebd548195ef48613d09c7a6df0992744599d82",
-      "kc_c" : "8baad2d1c0c6c83f329629a6bc5bf5eef28f0f45883bc3a350a7a47bb6d13d2b",
-      "kc_h" : "c55c93af31d524e7a4bf1ef27bba33ae8bc802bd30f14eca1fe7759f48da24b3",
+      "k_c2h" : "7224190edff995b62cf446d751f6fef602ee9e1c437f0842d7d91f0d6b05a371",
+      "k_h2c" : "1ec47048e7744b44a63b52fbb2cc1c9562703931589609544041602e9abc29fa",
+      "kc_c" : "1779da62627f69a9e659c64d4128023fa97e85ee320b78126dc03d64dea80fe3",
+      "kc_h" : "36bd645ee06e11b90592f4f8a0b85334f3019401752f50d1241dd1c99d033b49",
       "mode" : 0,
       "name" : "mode 0 (paired client)",
-      "okm" : "72e9f4d573efca6964db14848c464344f5d65b216a99366dc4f1e0b1048dc187ebf8f3c9ef02f228e9e05f9f13ebd548195ef48613d09c7a6df0992744599d828baad2d1c0c6c83f329629a6bc5bf5eef28f0f45883bc3a350a7a47bb6d13d2bc55c93af31d524e7a4bf1ef27bba33ae8bc802bd30f14eca1fe7759f48da24b3",
-      "th" : "b62963ba3e142e7eeba08d8d1fa546750452255807374b05e7a2953527abb843"
+      "okm" : "7224190edff995b62cf446d751f6fef602ee9e1c437f0842d7d91f0d6b05a3711ec47048e7744b44a63b52fbb2cc1c9562703931589609544041602e9abc29fa1779da62627f69a9e659c64d4128023fa97e85ee320b78126dc03d64dea80fe336bd645ee06e11b90592f4f8a0b85334f3019401752f50d1241dd1c99d033b49",
+      "th" : "357d6606e18c4ce35c1014c9bf6f07fca3537d6cbd07e6fe340962fe72d7ebe9"
     },
     {
       "c2h_records" : [
         {
-          "ciphertext_tag" : "66ab5566d3dd3eaea7ce4e8c2e27d2996d1965303a9755e3",
+          "ciphertext_tag" : "ae786d09e4e20b690c221639da4f7ee8fe5eb359ae27e163",
           "counter" : 0,
           "nonce" : "433248000000000000000000",
           "plaintext" : "0a000001012c00c8",
-          "wire" : "0000001866ab5566d3dd3eaea7ce4e8c2e27d2996d1965303a9755e3"
+          "wire" : "00000018ae786d09e4e20b690c221639da4f7ee8fe5eb359ae27e163"
         },
         {
-          "ciphertext_tag" : "8473088435eb143a24208291ea496b3e86",
+          "ciphertext_tag" : "304f12338069ea90655c8127bd5ac466b6",
           "counter" : 1,
           "nonce" : "433248000000000000000001",
           "plaintext" : "0b",
-          "wire" : "000000118473088435eb143a24208291ea496b3e86"
+          "wire" : "00000011304f12338069ea90655c8127bd5ac466b6"
         }
       ],
-      "client_hello" : "53504e4500040500032001040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e579404d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+      "client_hello" : "53504e4500050500032001040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e579404d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c9128506b80438",
       "ecdh_ce_he" : "39a10ced504c975c9e089753c8250af85a2521eaa13d721f3395bc7bb45b92f5",
       "ecdh_ce_hs" : "e2307aa1e29d7f77cc93c8e0dd3785b47ce4380e007108fbe76cef8a56bb6112",
       "ecdh_cs_he" : "5f1c591a4bba11bee0d5a2a642eef6385d59aab8d6a6f151d8d857e2e822a67f",
       "h2c_records" : [
         {
-          "ciphertext_tag" : "baac266766ff23d2d4943235e53d5b87aba2174b6161afc8527f",
+          "ciphertext_tag" : "b255b6214b9a17fbfd878b8cfc554373a04248c5e6a18ad76d88",
           "counter" : 0,
           "nonce" : "483243000000000000000000",
           "plaintext" : "54445350000305000320",
-          "wire" : "0000001abaac266766ff23d2d4943235e53d5b87aba2174b6161afc8527f"
+          "wire" : "0000001ab255b6214b9a17fbfd878b8cfc554373a04248c5e6a18ad76d88"
         },
         {
-          "ciphertext_tag" : "551d531e0cee38ec4b921e289007f71ffdcc9101cef1",
+          "ciphertext_tag" : "d9a696dc614b0a4da2a1994f242795dcff34d0e3f2f9",
           "counter" : 1,
           "nonce" : "483243000000000000000001",
           "plaintext" : "0301012c00c8",
-          "wire" : "00000016551d531e0cee38ec4b921e289007f71ffdcc9101cef1"
+          "wire" : "00000016d9a696dc614b0a4da2a1994f242795dcff34d0e3f2f9"
         }
       ],
-      "hmac_client" : "3ef14cc660f81dceb6489d9b1be595573fcf3b9d4664da8f0ac736f7851c3bbd",
-      "hmac_host" : "6475405d3e09d86c0daf6554387bce98e1201376efae72a152449a8f7aec6b2c",
-      "host_hello" : "53504e4500040451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
+      "hmac_client" : "580bf92ee7a9cf45ac385a520bdf6207144b57f883757c0efeddfbac9fa791dd",
+      "hmac_host" : "8b2df90eef92a61c22ee4f4706e0069e2545172200668c7029eafdc97f38fd24",
+      "host_hello" : "53504e4500050451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
       "ikm" : "39a10ced504c975c9e089753c8250af85a2521eaa13d721f3395bc7bb45b92f55f1c591a4bba11bee0d5a2a642eef6385d59aab8d6a6f151d8d857e2e822a67fe2307aa1e29d7f77cc93c8e0dd3785b47ce4380e007108fbe76cef8a56bb6112000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "k_c2h" : "84ab909ace0be970ca9e85ee04af094717ebe7675ba5e24ad9e037866ec84baf",
-      "k_h2c" : "6ec988fb649db3c386076bce2b56a2bc917987aa4089908e04c8a63c349f369d",
-      "kc_c" : "858bbf4bfb55e8fbe5c34f2e9ec9f4d9e73c145de84d288cbf702522639ea9af",
-      "kc_h" : "2aa46180f75130374277009aa8b34ecc71ad119572e3c19d38fc8a639671feda",
+      "k_c2h" : "195b8df3722f94f7c1b225f5b9dd1d6fdaa3626941f26b5d0b431861b977597e",
+      "k_h2c" : "c59b902e67809ace3e4591e143b9889b02aa49383bd284e38b336591b99391f4",
+      "kc_c" : "c4dd472140a51a01e94795d497ff8ab5c284af569929830b9d071eb4ce187e53",
+      "kc_h" : "c096943712d2fa100c9ba8cf13d99594941a8e30f602e9fb15e4867442de429b",
       "mode" : 1,
       "name" : "mode 1 (pairing, with secret)",
-      "okm" : "84ab909ace0be970ca9e85ee04af094717ebe7675ba5e24ad9e037866ec84baf6ec988fb649db3c386076bce2b56a2bc917987aa4089908e04c8a63c349f369d858bbf4bfb55e8fbe5c34f2e9ec9f4d9e73c145de84d288cbf702522639ea9af2aa46180f75130374277009aa8b34ecc71ad119572e3c19d38fc8a639671feda",
+      "okm" : "195b8df3722f94f7c1b225f5b9dd1d6fdaa3626941f26b5d0b431861b977597ec59b902e67809ace3e4591e143b9889b02aa49383bd284e38b336591b99391f4c4dd472140a51a01e94795d497ff8ab5c284af569929830b9d071eb4ce187e53c096943712d2fa100c9ba8cf13d99594941a8e30f602e9fb15e4867442de429b",
       "pairing_secret" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "th" : "ed9a67f58b5190c5cc701ef8071e1d4d6befb88c793eadefbacd5b27cb8f27d6"
+      "th" : "2fd6687666a0a4b05e413ead4919a8547d4109b58b1181df14258c63d86df7eb"
     }
   ],
-  "description" : "Sparepane protocol v4 test vectors (docs/PROTOCOL.md). Generated by the Mac host: TD_GEN_V4_VECTORS=1 TabletHost. All values lowercase hex. P-256 keys: private = 32-byte big-endian scalar, public = 65-byte uncompressed point. A record's wire form is u32 length (ciphertext+tag) then ciphertext then tag; no associated data.",
+  "description" : "Sparepane protocol v5 test vectors (docs/PROTOCOL.md). Generated by the Mac host: TD_GEN_V4_VECTORS=1 TabletHost. All values lowercase hex. P-256 keys: private = 32-byte big-endian scalar, public = 65-byte uncompressed point. A record's wire form is u32 length (ciphertext+tag) then ciphertext then tag; no associated data.",
   "height" : 800,
+  "height_mm10" : 1080,
   "keys" : {
     "ce_priv" : "1111111111111111111111111111111111111111111111111111111111111111",
     "ce_pub" : "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
@@ -114,6 +115,7 @@
     "hs_priv" : "4444444444444444444444444444444444444444444444444444444444444444",
     "hs_pub" : "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a"
   },
-  "version" : 4,
-  "width" : 1280
+  "version" : 5,
+  "width" : 1280,
+  "width_mm10" : 1720
 }

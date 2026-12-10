@@ -63,7 +63,7 @@ device is waiting for your answer; until you answer, the app only reads its mode
 | Capture | Mac | ScreenCaptureKit, that display only, 60 fps max, without the pointer; visually unchanged frames are skipped |
 | Encode | Mac | VideoToolbox hardware H.264, real time, no B-frames, keyframe on request; a few repeat frames flush the device decoder on static screens |
 | Transport | USB / Wi-Fi | TCP over `adb reverse` on `127.0.0.1:7070`, or on the Mac's private LAN address; USB is preferred |
-| Security | both | Protocol v4: P-256 identities, ephemeral ECDH, HKDF-SHA256, AES-256-GCM records ([details](docs/PROTOCOL.md)) |
+| Security | both | Protocol v5 (the tablet app and the Mac must both be updated: the `.app` bundles the APK; a v4 tablet and a v5 Mac do not connect): P-256 identities, ephemeral ECDH, HKDF-SHA256, AES-256-GCM records ([details](docs/PROTOCOL.md)) |
 | Decode | Device | `MediaCodec` hardware H.264 straight to a `SurfaceView`, newest frame only |
 | Pointer | Mac → device | Position (240 Hz poll, sent when it changes) and the real cursor image, drawn in an overlay |
 | Touch | Device → Mac | Touch events become mouse events through Accessibility |
@@ -118,7 +118,7 @@ pairing races and the LAN listener. Host-only diagnostics: `TD_PORT`, `TD_NO_CAP
 | `mac/` | SwiftPM host and menu bar app (`build-app.sh` builds `Sparepane.app`) |
 | `android/` | Device app, built without Gradle (`build.sh`, `test.sh`, `make-release-key.sh`) |
 | `design/icons/` | Icon sources and generated assets (`build.sh` regenerates them) |
-| `docs/PROTOCOL.md` | Protocol v4, pairing and trust model |
+| `docs/PROTOCOL.md` | Protocol v5, pairing and trust model |
 | `docs/DEVELOPMENT.md` | Record of the first version: specs, decisions and measurements |
 | `odd/tasks/` | Feature specifications and logs for later work |
 | `run.sh` | Command-line host over USB, for diagnostics |

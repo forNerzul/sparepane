@@ -28,14 +28,14 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Protocol v4 (docs/PROTOCOL.md, spec S5) client side: P-256 keys, handshake, HKDF, AES-256-GCM records.
+ * Protocol v5 (the key schedule keeps the "v4" names; docs/PROTOCOL.md, spec S5) client side: P-256 keys, handshake, HKDF, AES-256-GCM records.
  * Platform crypto only; no android.* dependency so the plain-JVM self-test (android/test.sh) runs the same code.
  */
 public final class V4 {
     private V4() {}
 
-    public static final int VERSION = 4;
-    public static final int CLIENT_HELLO_LEN = 4 + 2 + 2 + 2 + 1 + 65 + 65;   // 141
+    public static final int VERSION = 5;
+    public static final int CLIENT_HELLO_LEN = 4 + 2 + 2 + 2 + 1 + 65 + 65 + 2 + 2;   // 145
     public static final int HOST_HELLO_LEN = 4 + 2 + 65;                       // 71
     public static final int CONFIRM_LEN = 32;
     public static final int TAG_LEN = 16;
@@ -197,19 +197,23 @@ public final class V4 {
      * then send; {@link #verifyHostConfirm(byte[])}; then {@link #sender()} / {@link #receiver()} for the records.
      */
     public static final class Handshake {
-        private final int width, height, mode;
+        private final int width, height, widthMM10, heightMM10, mode;
         private final Key ce, cs;
         private final byte[] hs, secret;
         private byte[] clientHello, th, kcC, kcH, kC2h, kH2c;
         public long ecdhNanos;
 
-        /** @param mode 0 = paired, 1 = pairing (then {@code secret} is the 32-byte pairing secret). */
-        public Handshake(int width, int height, int mode, Key ce, Key cs, byte[] hs, byte[] secret) throws GeneralSecurityException {
+        /**
+         * @param widthMM10 physical panel size in tenths of a mm, landscape (width = long side); 0 = unknown
+         * @param mode 0 = paired, 1 = pairing (then {@code secret} is the 32-byte pairing secret).
+         */
+        public Handshake(int width, int height, int widthMM10, int heightMM10, int mode, Key ce, Key cs, byte[] hs, byte[] secret) throws GeneralSecurityException {
             if (mode != 0 && mode != 1) throw new GeneralSecurityException("bad mode");
             if (mode == 1 && (secret == null || secret.length != 32)) throw new GeneralSecurityException("bad pairing secret");
             if (width < 1 || width > 0xffff || height < 1 || height > 0xffff) throw new GeneralSecurityException("bad size");
+            if (widthMM10 < 0 || widthMM10 > 0xffff || heightMM10 < 0 || heightMM10 > 0xffff) throw new GeneralSecurityException("bad physical size");
             decodePoint(hs);
-            this.width = width; this.height = height; this.mode = mode;
+            this.width = width; this.height = height; this.widthMM10 = widthMM10; this.heightMM10 = heightMM10; this.mode = mode;
             this.ce = ce; this.cs = cs; this.hs = hs.clone(); this.secret = mode == 1 ? secret.clone() : null;
         }
 
@@ -223,6 +227,8 @@ public final class V4 {
                 h[10] = (byte) mode;
                 System.arraycopy(ce.pub, 0, h, 11, 65);
                 System.arraycopy(cs.pub, 0, h, 76, 65);
+                h[141] = (byte) (widthMM10 >> 8); h[142] = (byte) widthMM10;
+                h[143] = (byte) (heightMM10 >> 8); h[144] = (byte) heightMM10;
                 clientHello = h;
             }
             return clientHello.clone();

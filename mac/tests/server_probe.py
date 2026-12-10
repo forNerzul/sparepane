@@ -69,7 +69,7 @@ def recvn(s, n, timeout=3):
         if not c: return b
         b += c
     return b
-def client_hello(mode, ce_pub, cs_pub, ver=4, w=1280, h=800): return b"SPNE" + struct.pack(">HHHB", ver, w, h, mode) + ce_pub + cs_pub
+def client_hello(mode, ce_pub, cs_pub, ver=5, w=1280, h=800, mm=(1720, 1080)): return b"SPNE" + struct.pack(">HHHB", ver, w, h, mode) + ce_pub + cs_pub + struct.pack(">HH", *mm)
 
 def handshake(s, mode=0, cs=None, secret=None, hs_pub=None, confirm_tweak=None, send_confirm=True, delay=0):
     """Runs the client side. Returns (Sess|None, stage) where stage says how far it got: 'ok', 'no-host-hello', 'no-host-confirm'."""
@@ -77,7 +77,7 @@ def handshake(s, mode=0, cs=None, secret=None, hs_pub=None, confirm_tweak=None, 
     ce_priv, ce_pub = keygen()
     ch = client_hello(mode, ce_pub, cs_pub); s.sendall(ch)
     hh = recvn(s, 71, 4)
-    if len(hh) != 71 or hh[:6] != b"SPNE\x00\x04": return None, "no-host-hello"
+    if len(hh) != 71 or hh[:6] != b"SPNE\x00\x05": return None, "no-host-hello"
     th = hashlib.sha256(ch + hh).digest(); he = hh[6:]
     ikm = ecdh(ce_priv, he) + ecdh(cs_priv, he) + ecdh(ce_priv, hs_pub or HS_PUB) + (secret if mode == 1 else b"")
     okm = hkdf(ikm, th, b"sparepane v4", 128)
@@ -167,7 +167,7 @@ for i in range(50):
         for k in range(2 if len(bads) < 19 else 1):
             kind = bad_kinds[len(bads) % len(bad_kinds)]; b = conn(); info = None
             if kind == "badconfirm": info = handshake(b, mode=0, confirm_tweak=lambda c: bytes([c[0] ^ 1]) + c[1:])[1]
-            elif kind == "garbage": b.sendall(os.urandom(141))
+            elif kind == "garbage": b.sendall(os.urandom(145))
             elif kind == "rst": b.sendall(client_hello(0, keygen()[1], CS_PUB)[:50]); rst_close(b); b = None
             elif kind == "halfhello": b.sendall(client_hello(0, keygen()[1], CS_PUB)[:100])
             elif kind == "v3hello": b.sendall(b"TDSP" + struct.pack(">HHHB", 3, 1280, 800, 32) + b"x" * 32)
@@ -201,15 +201,15 @@ n, key, st = read_packets(cur, 1.0); chk("B: current client undisturbed by bad p
 # ---------- Phase E: what an unauthenticated peer can receive
 def before_auth(name, fn, expect_host_hello, wait=4.5):
     b = conn(); fn(b); d, eof = drain(b, wait); b.close()
-    allowed = (d == b"") if not expect_host_hello else (d == b"" or (len(d) == 71 and d[:6] == b"SPNE\x00\x04"))
+    allowed = (d == b"") if not expect_host_hello else (d == b"" or (len(d) == 71 and d[:6] == b"SPNE\x00\x05"))
     chk("E: nothing beyond %s before auth: %s" % ("the host hello" if expect_host_hello else "silence", name), allowed and eof, (len(d), eof))
 before_auth("silent peer", lambda b: None, False)
 before_auth("half hello", lambda b: b.sendall(client_hello(0, keygen()[1], CS_PUB)[:100]), False)
-before_auth("garbage 141 bytes", lambda b: b.sendall(os.urandom(141)), False)
+before_auth("garbage 145 bytes", lambda b: b.sendall(os.urandom(145)), False)
 before_auth("v3 hello (old client)", lambda b: b.sendall(b"TDSP" + struct.pack(">HHHB", 3, 1280, 800, 4) + b"tokn"), False)
 before_auth("v4 magic with version 3", lambda b: b.sendall(client_hello(0, keygen()[1], CS_PUB, ver=3)), False)
 before_auth("mode 2", lambda b: b.sendall(client_hello(2, keygen()[1], CS_PUB)), False)
-before_auth("point not on the curve", lambda b: b.sendall(b"SPNE" + struct.pack(">HHHB", 4, 1280, 800, 0) + b"\x04" + os.urandom(64) + CS_PUB), False)
+before_auth("point not on the curve", lambda b: b.sendall(b"SPNE" + struct.pack(">HHHB", 5, 1280, 800, 0) + b"\x04" + os.urandom(64) + CS_PUB + struct.pack(">HH", 1720, 1080)), False)
 before_auth("valid hello, no confirm", lambda b: b.sendall(client_hello(0, keygen()[1], CS_PUB)), True)
 before_auth("valid hello, zero confirm", lambda b: (b.sendall(client_hello(0, keygen()[1], CS_PUB)), recvn(b, 71, 3), b.sendall(bytes(32))), True)
 before_auth("unpaired client in mode 0", lambda b: handshake(b, mode=0, cs=keygen()), True)
@@ -219,7 +219,7 @@ before_auth("mode 1 with the burned secret", lambda b: handshake(b, mode=1, secr
 before_auth("client that pinned a different host key", lambda b: handshake(b, mode=0, hs_pub=keygen()[1]), True)
 # drip hello: one byte at a time must not extend the 3 s hello deadline (closed by ~3.5 s, nothing received)
 bd = conn(); t0 = time.time(); got = b""; closed_at = None; hello_bytes = client_hello(0, keygen()[1], CS_PUB)
-for i in range(141):
+for i in range(145):
     try: bd.sendall(hello_bytes[i:i + 1])
     except OSError: closed_at = time.time() - t0; break
     bd.settimeout(0.3)

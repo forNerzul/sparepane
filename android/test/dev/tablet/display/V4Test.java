@@ -55,6 +55,8 @@ public class V4Test {
         @SuppressWarnings("unchecked") Map<String, Object> keys = (Map<String, Object>) v.get("keys");
         @SuppressWarnings("unchecked") List<Object> cases = (List<Object>) v.get("cases");
         int width = ((Number) v.get("width")).intValue(), height = ((Number) v.get("height")).intValue();
+        int wmm = ((Number) v.get("width_mm10")).intValue(), hmm = ((Number) v.get("height_mm10")).intValue();
+        check("vector file is protocol v5 with the Fire HD 8 physical size", ((Number) v.get("version")).intValue() == 5 && wmm == 1720 && hmm == 1080);
         check("vector file has cases", cases.size() >= 2);
         check("host key fingerprint equals the Mac's (hs_pub of the vectors)",
                 Fingerprint.hex(unhex(s(keys, "hs_pub"))).equals("da35a142ef073d5a8b155a5bec3a7cdfc86c1cc3fd4fcd79ca7df849b6606b46"));
@@ -69,7 +71,7 @@ public class V4Test {
             String name = s(c, "name");
             int mode = ((Number) c.get("mode")).intValue();
             byte[] secret = mode == 1 ? unhex(s(c, "pairing_secret")) : null;
-            V4.Handshake h = new V4.Handshake(width, height, mode, ce, cs, hsPub, secret);
+            V4.Handshake h = new V4.Handshake(width, height, wmm, hmm, mode, ce, cs, hsPub, secret);
             eq(name + ": client hello", s(c, "client_hello"), h.clientHello());
             byte[] hostHello = unhex(s(c, "host_hello"));
             h.onHostHello(hostHello);
@@ -136,21 +138,28 @@ public class V4Test {
         check("modes derive different okm", !s(c0, "okm").equals(s(c1, "okm")));
 
         // Hello validation.
-        V4.Handshake hv = new V4.Handshake(width, height, 0, ce, cs, hsPub, null);
+        V4.Handshake hv = new V4.Handshake(width, height, wmm, hmm, 0, ce, cs, hsPub, null);
         hv.clientHello();
         byte[] goodHello = unhex(s(c0, "host_hello"));
         byte[] badMagic = goodHello.clone(); badMagic[0] = 'X';
         byte[] badVersion = goodHello.clone(); badVersion[5] = 3;
+        byte[] v4Host = goodHello.clone(); v4Host[5] = 4;
         byte[] offCurve = goodHello.clone(); offCurve[70] ^= 1;
         throwsAny("host hello with bad magic rejected", () -> hv.onHostHello(badMagic));
         throwsAny("host hello version 3 rejected", () -> hv.onHostHello(badVersion));
+        throwsAny("host hello version 4 rejected", () -> hv.onHostHello(v4Host));
+        check("client hello is 145 bytes, version 5, mm at 141..144", V4.CLIENT_HELLO_LEN == 145 && hv.clientHello().length == 145
+                && hv.clientHello()[5] == 5 && hv.clientHello()[141] == (byte) (wmm >> 8) && hv.clientHello()[142] == (byte) wmm
+                && hv.clientHello()[143] == (byte) (hmm >> 8) && hv.clientHello()[144] == (byte) hmm);
+        throwsAny("physical size beyond u16 rejected", () -> new V4.Handshake(width, height, 70000, 0, 0, ce, cs, hsPub, null));
+        check("unknown physical size (0,0) is carried as zeros", new V4.Handshake(width, height, 0, 0, 0, ce, cs, hsPub, null).clientHello()[142] == 0);
         throwsAny("host hello point off curve rejected", () -> hv.onHostHello(offCurve));
         throwsAny("host hello wrong length rejected", () -> hv.onHostHello(Arrays.copyOf(goodHello, 70)));
-        throwsAny("mode 1 without secret rejected", () -> new V4.Handshake(width, height, 1, ce, cs, hsPub, null));
-        throwsAny("pinned key off curve rejected", () -> new V4.Handshake(width, height, 0, ce, cs, offCurve(hsPub), null));
+        throwsAny("mode 1 without secret rejected", () -> new V4.Handshake(width, height, wmm, hmm, 1, ce, cs, hsPub, null));
+        throwsAny("pinned key off curve rejected", () -> new V4.Handshake(width, height, wmm, hmm, 0, ce, cs, offCurve(hsPub), null));
         // A host without the pinned hs cannot produce a confirm that verifies.
         V4.Key impostor = V4.generateKey();
-        V4.Handshake hi = new V4.Handshake(width, height, 0, ce, cs, hsPub, null);
+        V4.Handshake hi = new V4.Handshake(width, height, wmm, hmm, 0, ce, cs, hsPub, null);
         hi.clientHello(); hi.onHostHello(goodHello);
         byte[] fake = V4.hmac(V4.hkdf(hi.th(), V4.ecdh(impostor.priv, ce.pub), new byte[0], 32), hi.th());
         throwsAny("confirm from a host without hs rejected", () -> hi.verifyHostConfirm(fake));
@@ -158,7 +167,7 @@ public class V4Test {
         // Random keys interoperate: a mirror host (he, hs private) derives the same keys as the client (ce, cs private).
         V4.Key hsK = V4.generateKey(), heK = V4.generateKey(), ce2 = V4.generateKey(), cs2 = V4.generateKey();
         byte[] sec = new byte[32]; new java.security.SecureRandom().nextBytes(sec);
-        V4.Handshake hr = new V4.Handshake(1920, 1200, 1, ce2, cs2, hsK.pub, sec);
+        V4.Handshake hr = new V4.Handshake(1920, 1200, 0, 0, 1, ce2, cs2, hsK.pub, sec);
         byte[] chello = hr.clientHello();
         byte[] hhello = new byte[71];
         System.arraycopy(goodHello, 0, hhello, 0, 6); System.arraycopy(heK.pub, 0, hhello, 6, 65);
@@ -205,7 +214,7 @@ public class V4Test {
 
         byte[] zeroHe = goodHello.clone();
         Arrays.fill(zeroHe, 7, 71, (byte) 0);   // he = 04 || 0^64
-        V4.Handshake hz = new V4.Handshake(width, height, 0, ce, cs, hsPub, null);
+        V4.Handshake hz = new V4.Handshake(width, height, 0, 0, 0, ce, cs, hsPub, null);
         hz.clientHello();
         throwsAny("host hello with he = 04||0^64 rejected", () -> hz.onHostHello(zeroHe));
 
