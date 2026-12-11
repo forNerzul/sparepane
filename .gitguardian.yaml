@@ -1,0 +1,7 @@
+# GitGuardian / ggshield configuration.
+version: 2
+secret:
+  ignored_paths:
+    # Public, deterministic protocol test vectors: private keys are one byte repeated 32 times (0x11, 0x22, 0x33, 0x44),
+    # the pairing secret is 00..1f, and every other value is derived from those. Not credentials.
+    - docs/protocol-v4-vectors.json
