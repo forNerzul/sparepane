@@ -1,0 +1,2 @@
+# Release signing key and anything else under android/release/ (never commit keys)
+android/release/

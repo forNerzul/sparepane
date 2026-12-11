@@ -27,4 +27,6 @@ final class SyntheticSource {
         }
         t.resume(); timer = t
     }
+
+    func stop() { timer?.cancel(); timer = nil }
 }

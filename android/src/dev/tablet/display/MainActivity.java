@@ -1,19 +1,27 @@
 package dev.tablet.display;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.Arrays;
 
 /** Fullscreen landscape activity: SurfaceView for the decoded stream, status text, touch capture. */
 public class MainActivity extends Activity implements SurfaceHolder.Callback, StreamClient.Listener {
@@ -21,10 +29,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
 
     private SurfaceView surfaceView;
     private CursorOverlay cursor;
+    private LinearLayout overlay;        // black screen with the status, hidden while video plays
     private TextView status;
+    private TextView transport;          // small second line: USB / Wi-Fi
+    private TextView hint;               // short advice under it
+    private int notice;                  // string resource of a one-off message (e.g. camera permission denied), 0 = none; replaces the transport line
     private VideoDecoder decoder;
     private StreamClient client;
+    private WifiDiscovery discovery;
+    private AlertDialog confirmDialog;
+    private PairingUri confirmUri;
     private long lastMoveMs;
+    private static final int REQUEST_CAMERA = 1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,26 +51,53 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1));
         cursor = new CursorOverlay(this);   // S10: local pointer above the video, below the status text
         root.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
-        status = new TextView(this);
-        status.setTextColor(Color.WHITE);
-        status.setBackgroundColor(Color.BLACK); // hides the last decoded frame while not streaming
-        status.setTextSize(28);
-        status.setGravity(Gravity.CENTER);
-        status.setText("Waiting for Mac…");
-        root.addView(status, new FrameLayout.LayoutParams(-1, -1));
+        overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(0xFF0B0E24); // opaque: hides the last decoded frame while not streaming
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int logoSize = SystemUi.dp(this, R.dimen.logo_size);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(logoSize, logoSize);
+        logoLp.bottomMargin = SystemUi.dp(this, R.dimen.logo_gap);
+        overlay.addView(logo, logoLp);
+        status = text(R.dimen.text_status, Color.WHITE);
+        overlay.addView(status, column(0));
+        transport = text(R.dimen.text_transport, 0xFF8E96BD);   // subtle: only while waiting, never over the video
+        overlay.addView(transport, column(SystemUi.dp(this, R.dimen.gap_small)));
+        hint = text(R.dimen.text_hint, 0xFFC4C9E6);
+        overlay.addView(hint, column(SystemUi.dp(this, R.dimen.gap_small)));
+        Button pair = new Button(this);
+        pair.setText(R.string.pair_button);
+        pair.setAllCaps(false);
+        pair.setTextColor(0xFF0B0E24);
+        SystemUi.textSize(pair, this, R.dimen.text_button);
+        pair.setMinHeight(SystemUi.dp(this, R.dimen.button_min_height));
+        pair.setPadding(SystemUi.dp(this, R.dimen.button_pad_h), 0, SystemUi.dp(this, R.dimen.button_pad_h), 0);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xFF4FE3D6);
+        pill.setCornerRadius(SystemUi.dp(this, R.dimen.button_min_height));
+        pair.setBackground(pill);
+        pair.setOnClickListener(v -> onPairTapped());
+        LinearLayout.LayoutParams pairLp = new LinearLayout.LayoutParams(-2, -2);
+        pairLp.topMargin = SystemUi.dp(this, R.dimen.gap_large);
+        overlay.addView(pair, pairLp);
+        SystemUi.padForInsets(overlay, SystemUi.dp(this, R.dimen.screen_padding));
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-        hideSystemUi();
+        SystemUi.immersive(this);
 
-        DisplayMetrics dm = new DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int panelW = Math.max(dm.widthPixels, dm.heightPixels);
-        int panelH = Math.min(dm.widthPixels, dm.heightPixels);
+        // The whole physical panel (maximum window bounds: physical pixels, cutout and bars included), landscape order.
+        Rect panel = getWindowManager().getMaximumWindowMetrics().getBounds();
+        int[] size = PanelGeometry.panelSize(panel.width(), panel.height());
+        int panelW = size[0], panelH = size[1];
 
-        client = new StreamClient(panelW, panelH, this);
-        // A recreated activity (process death / config change) or a relaunch from Recents gets the ORIGINAL launch
-        // intent again: its token may be older than the stored one, so only a genuinely new launch may apply it.
-        boolean fromHistory = (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-        applyToken(savedInstanceState == null && !fromHistory ? getIntent() : null);
+        client = new StreamClient(panelW, panelH, new PairingStore(getFilesDir()), this);
+        discovery = new WifiDiscovery(this);
+        client.setDiscovery(discovery);
+        takePairing();
+        updateStatusText();
         decoder = new VideoDecoder(client);
         client.setDecoder(decoder);
         decoder.setFirstFrameCallback(() -> runOnUiThread(() -> setStreaming(true)));
@@ -65,36 +108,128 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        applyToken(intent);
-    }
-
-    /** Takes the `token` extra (from `am start --es token ...`), keeps the latest in private prefs (S3). */
-    private void applyToken(Intent intent) {
-        SharedPreferences prefs = getSharedPreferences("td", MODE_PRIVATE);
-        String t = intent == null ? null : intent.getStringExtra("token");
-        if (t != null && !t.isEmpty()) {
-            prefs.edit().putString("token", t).apply();
-            intent.removeExtra("token");   // apply an intent token only once; prefs stay the source of truth
-            setIntent(intent);
-        } else t = prefs.getString("token", null);
-        client.setToken(t);
+        takePairing();
         updateStatusText();
     }
 
+    /**
+     * Applies a pairing link handed over through PairingInbox (in-process, validated, once): from PairingReceiverActivity (adb) or
+     * from the in-app QR scanner. This activity is exported (launcher), so it deliberately reads NO pairing data or extras from its
+     * own intent: any app can send those. A scanned link for a different Mac than the one this tablet is paired with needs the user's
+     * confirmation first (the adb path stays as it was). The secret is never logged.
+     */
+    private void takePairing() {
+        PairingInbox.Item item = PairingInbox.take();
+        if (item == null) return;
+        notice = 0;
+        if (item.expired) { client.rejectPairingUri(ClientState.Reason.LINK_EXPIRED); return; }
+        if (item.uri == null) { client.rejectPairingUri(); return; }
+        PairingStore.Pinned pinned = client.pinned();
+        if (item.fromQr && pinned != null && !Arrays.equals(pinned.hostKey, item.uri.hostKey)) { confirmReplace(item.uri, pinned); return; }
+        client.setPairingUri(item.uri, item.fromQr);
+    }
+
+    /** Re-pairing with another Mac: name and key fingerprint of both, before the pin may be replaced. */
+    private void confirmReplace(PairingUri uri, PairingStore.Pinned old) {
+        dismissConfirm();
+        confirmUri = uri;
+        confirmDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.confirm_title)
+                .setMessage(getString(R.string.confirm_message, old.name, Fingerprint.display(old.hostKey), uri.name, Fingerprint.display(uri.hostKey)))
+                .setCancelable(false)
+                .setPositiveButton(R.string.confirm_replace, (d, w) -> { PairingUri u = confirmUri; confirmUri = null; confirmDialog = null; client.setPairingUri(u, true); })
+                .setNegativeButton(R.string.confirm_keep, (d, w) -> { dismissConfirm(); })
+                .show();
+    }
+
+    /** Closes the confirmation (if open) and zeroes the link's secret: a link is never kept around unconfirmed. */
+    private void dismissConfirm() {
+        AlertDialog d = confirmDialog;
+        PairingUri u = confirmUri;
+        confirmDialog = null;
+        confirmUri = null;
+        if (u != null) u.wipe();
+        if (d != null && d.isShowing()) d.dismiss();
+    }
+
+    /** "Pair with a Mac": the camera permission is asked only now, when the user taps the button. */
+    private void onPairTapped() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openScanner();
+        else requestPermissions(new String[] {Manifest.permission.CAMERA}, REQUEST_CAMERA);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_CAMERA) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) openScanner();
+        else {
+            notice = R.string.camera_denied;
+            updateStatusText();
+        }
+    }
+
+    private void openScanner() {
+        notice = 0;
+        startActivity(new Intent(this, ScanActivity.class));
+    }
+
     private void updateStatusText() {
-        status.setText(!client.hasToken() ? "Waiting for Mac… (start with run.sh)"
-                : client.isTokenRejected() ? "Waiting for Mac… (Mac not running or token rejected — re-run run.sh)"
-                : "Waiting for Mac…");
+        ClientState.Status st = client.status();
+        switch (st) {
+            case PAIRING: status.setText(getString(R.string.status_pairing, client.statusArg())); break;
+            case FAILED: status.setText(getString(R.string.status_failed, getString(reasonRes(client.failure())))); break;
+            case NOT_PAIRED: status.setText(R.string.status_not_paired); break;
+            case WAITING_HINT: status.setText(R.string.status_waiting_hint); break;
+            default: status.setText(R.string.status_waiting); break;
+        }
+        int line = notice != 0 ? notice : transportRes(client.transportLine());
+        transport.setText(line == 0 ? "" : getString(line));
+        transport.setVisibility(line == 0 ? View.GONE : View.VISIBLE);
+        int h = st == ClientState.Status.NOT_PAIRED ? R.string.hint_not_paired
+                : st == ClientState.Status.WAITING || st == ClientState.Status.WAITING_HINT ? R.string.hint_waiting : 0;
+        if (h == 0) hint.setVisibility(View.GONE);
+        else { hint.setText(h); hint.setVisibility(View.VISIBLE); }
+    }
+
+    static int reasonRes(ClientState.Reason r) {
+        if (r == null) return R.string.reason_link_invalid;
+        switch (r) {
+            case EXPIRED: return R.string.reason_expired;
+            case LINK_EXPIRED: return R.string.reason_link_expired;
+            case UNEXPECTED_ANSWER: return R.string.reason_unexpected_answer;
+            case NO_PROOF: return R.string.reason_no_proof;
+            case REFUSED: return R.string.reason_refused;
+            case CRYPTO: return R.string.reason_crypto;
+            case STORE: return R.string.reason_store;
+            default: return R.string.reason_link_invalid;
+        }
+    }
+
+    static int transportRes(TransportLine t) {
+        switch (t) {
+            case VIA_USB: return R.string.transport_via_usb;
+            case VIA_WIFI: return R.string.transport_via_wifi;
+            case WIFI_SEARCHING: return R.string.transport_wifi_searching;
+            case WIFI_STORED_SILENT: return R.string.transport_wifi_stored_silent;
+            case WIFI_FOUND_SILENT: return R.string.transport_wifi_found_silent;
+            default: return 0;
+        }
     }
 
     @Override
     protected void onStart() {
         super.onStart();
+        takePairing();   // a scan that just finished left its link in the inbox
+        updateStatusText();
+        discovery.start();
         client.start();
     }
 
     @Override
     protected void onStop() {
+        dismissConfirm();
+        discovery.stop();
         client.stop();
         decoder.release();
         setStreaming(false);
@@ -104,21 +239,26 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideSystemUi();
+        if (hasFocus) SystemUi.immersive(this);
     }
 
-    private void hideSystemUi() {
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    private TextView text(int sizeRes, int color) {
+        TextView t = new TextView(this);
+        t.setMaxWidth(SystemUi.dp(this, R.dimen.content_max_width));
+        t.setTextColor(color);
+        SystemUi.textSize(t, this, sizeRes);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private static LinearLayout.LayoutParams column(int topMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.topMargin = topMargin;
+        return lp;
     }
 
     private void setStreaming(boolean streaming) {
-        status.setVisibility(streaming ? View.GONE : View.VISIBLE);
+        overlay.setVisibility(streaming ? View.GONE : View.VISIBLE);
         if (!streaming) cursor.hide();
         if (streaming) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -144,7 +284,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     }
 
     @Override
-    public void onTokenRejected(boolean rejected) {
+    public void onStatusChanged() {
         runOnUiThread(this::updateStatusText);
     }
 
@@ -200,12 +340,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     private void sendTouch(int action, int index, int count, MotionEvent e, int eventIndex,
                            int w, int h, int sw, int sh) {
         if (index > 1) return; // protocol carries pointer index 0 or 1 only
-        int x = clamp(Math.round(e.getX(eventIndex) * sw / w), sw - 1);
-        int y = clamp(Math.round(e.getY(eventIndex) * sh / h), sh - 1);
+        int x = PanelGeometry.mapAxis(e.getX(eventIndex), w, sw);
+        int y = PanelGeometry.mapAxis(e.getY(eventIndex), h, sh);
         client.sendTouch(action, index, count, x, y);
-    }
-
-    private static int clamp(int v, int max) {
-        return Math.max(0, Math.min(v, max));
     }
 }

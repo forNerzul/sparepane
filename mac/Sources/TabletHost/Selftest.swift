@@ -166,39 +166,15 @@ func runSelfTest() -> Never {
     chk("clamp high", pt(9999, 9999), CGPoint(x: 2719, y: 599))
     chk("clamp negative", pt(-5, -5), CGPoint(x: 1440, y: -200))
     chk("scaled bounds", mapToDisplay(x: 1279, y: 799, streamWidth: 1280, streamHeight: 800, bounds: CGRect(x: 0, y: 0, width: 640, height: 400)), CGPoint(x: 639, y: 399))
-    // Session token (S3) and v2 client hello (S5).
+    // v4 secure-channel tests live in SelftestV4.swift.
     func chkB(_ name: String, _ got: Bool, _ want: Bool) {
         if got == want { print("PASS \(name)") } else { failures += 1; print("FAIL \(name) got \(got) want \(want)") }
     }
-    let tok = Array("0123456789abcdef0123456789abcdef".utf8)
-    chkB("token: exact", Proto.tokenMatches(tok, expected: tok), true)
-    var wrong = tok; wrong[31] ^= 1
-    chkB("token: same length, wrong", Proto.tokenMatches(wrong, expected: tok), false)
-    chkB("token: prefix of expected", Proto.tokenMatches(Array(tok[0..<16]), expected: tok), false)
-    chkB("token: expected + extra byte", Proto.tokenMatches(tok + [0], expected: tok), false)
-    chkB("token: expected + zero padding vs shorter expected", Proto.tokenMatches(tok, expected: Array(tok[0..<16])), false)
-    chkB("token: empty given", Proto.tokenMatches([], expected: tok), false)
-    func head(magic: String = "TDSP", version: UInt16 = 3, len: Int) -> [UInt8] {
-        Array(magic.utf8) + [UInt8(version >> 8), UInt8(version & 0xff), 0x05, 0x00, 0x03, 0x20, UInt8(len)]
-    }
-    func hello(_ b: [UInt8]) -> String {
-        switch Proto.parseClientHelloHead(b) {
-        case .success(let (w, h, n)): return "ok \(w)x\(h) len \(n)"
-        case .failure(let e): return "err \(e.rawValue)"
-        }
-    }
-    chk2("hello: v3 ok", hello(head(len: 32)), "ok 1280x800 len 32")
-    chk2("hello: v1 rejected", hello(head(version: 1, len: 32)), "err unsupported version")
-    chk2("hello: v2 rejected", hello(head(version: 2, len: 32)), "err unsupported version")
-    chk2("hello: v4 rejected", hello(head(version: 4, len: 32)), "err unsupported version")
-    chk2("hello: host hello v3 bytes", Proto.hello(width: 1280, height: 800).map { String($0) }.joined(separator: ","), "84,68,83,80,0,3,5,0,3,32")
-    chk2("hello: token length 0 rejected", hello(head(len: 0)), "err bad token length")
-    chk2("hello: token length 65 rejected", hello(head(len: 65)), "err bad token length")
-    chk2("hello: token length 64 ok", hello(head(len: 64)), "ok 1280x800 len 64")
-    chk2("hello: token length 1 ok", hello(head(len: 1)), "ok 1280x800 len 1")
-    chk2("hello: bad magic", hello(head(magic: "XDSP", len: 32)), "err bad magic")
-    chk2("hello: short head", hello(Array(head(len: 32).dropLast())), "err bad magic")
-    chk2("hello: long head", hello(head(len: 32) + [0]), "err bad magic")
+    chk2("hello: host hello v3 stream-size packet bytes (first record plaintext)", Proto.hello(width: 1280, height: 800).map { String($0) }.joined(separator: ","), "84,68,83,80,0,3,5,0,3,32")
+    failures += selfTestV4()   // S5: v4 handshake, records, vectors, pairing, identity
+    failures += selfTestApp()  // S7: menu bar app logic
+    failures += selfTestWifi() // S3/S6: Wi-Fi listener rules, LAN selection, fingerprint
+    failures += selfTestDisplayPlan() // S2: per-client display mode and stream size
     // S9: trailing access unit delimiter
     chk2("aud: delimiter bytes", H264.accessUnitDelimiter.map { String($0) }.joined(separator: ","), "0,0,0,1,9,240")
     // S9: static-screen flush planner
@@ -332,6 +308,7 @@ func runSelfTest() -> Never {
     if let cur = NSCursor.currentSystem, let arrow = renderCursor(cur) {   // informational: depends on the session
         print("INFO cursor: current system cursor renders \(arrow.width)x\(arrow.height) hotspot \(arrow.hotX),\(arrow.hotY)")
     } else { print("INFO cursor: current system cursor not readable here (the host falls back to the built-in arrow); the fixed-cursor checks above still ran") }
+    if selfTestSkips > 0 { print("SKIPPED \(selfTestSkips) check group(s) (see SKIP lines above)") }
     print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
     exit(failures == 0 ? 0 : 1)
 }

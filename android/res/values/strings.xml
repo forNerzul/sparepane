@@ -1,4 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- English base. Spanish: values-es/strings.xml (keep both in step). Logic classes never see these: they expose codes (enums). -->
 <resources>
     <string name="app_name">Sparepane</string>
+
+    <!-- Waiting / pairing screen -->
+    <string name="status_waiting">Waiting for the Mac…</string>
+    <string name="status_waiting_hint">Waiting for the Mac…\nThe Mac app may not be running, or it no longer trusts this device. Pair again.</string>
+    <string name="status_pairing">Pairing with %1$s…</string>
+    <string name="status_not_paired">Not paired</string>
+    <string name="status_failed">Pairing failed: %1$s.\nScan a new QR code on the Mac, or connect by USB.</string>
+    <string name="hint_waiting">Keep Sparepane open on the Mac. Connect by USB, or use the same Wi-Fi network.</string>
+    <string name="hint_not_paired">Show the pairing QR code on the Mac, then tap the button below.</string>
+    <string name="pair_button">Pair with a Mac</string>
+    <string name="camera_denied">Camera permission denied. Allow it in Settings > Apps > Sparepane, or pair over USB.</string>
+
+    <!-- Why a pairing attempt failed (inserted into status_failed) -->
+    <string name="reason_expired">the pairing code expired</string>
+    <string name="reason_link_invalid">the pairing link is not valid</string>
+    <string name="reason_link_expired">the pairing link expired, scan a new one</string>
+    <string name="reason_unexpected_answer">unexpected answer from the Mac</string>
+    <string name="reason_no_proof">the Mac did not prove its identity</string>
+    <string name="reason_refused">the Mac refused the pairing code (expired, already used, or another Mac)</string>
+    <string name="reason_crypto">cryptographic error</string>
+    <string name="reason_store">could not store the pairing</string>
+
+    <!-- Transport line under the status -->
+    <string name="transport_via_usb">via USB</string>
+    <string name="transport_via_wifi">via Wi-Fi</string>
+    <string name="transport_wifi_searching">USB: not connected · Wi-Fi: searching…</string>
+    <string name="transport_wifi_stored_silent">USB: not connected · Wi-Fi: stored address not answering</string>
+    <string name="transport_wifi_found_silent">USB: not connected · Wi-Fi: Mac found, not answering</string>
+
+    <!-- Confirm replacing the pinned Mac -->
+    <string name="confirm_title">Pair with a different Mac?</string>
+    <string name="confirm_message">This device is paired with \"%1$s\"\n%2$s\n\nReplace it with \"%3$s\"\n%4$s\n\nThe Mac shows its key fingerprint in the pairing window.</string>
+    <string name="confirm_replace">Replace</string>
+    <string name="confirm_keep">Keep current</string>
+
+    <!-- QR scanner -->
+    <string name="scan_hint">Point the camera at the pairing QR code on the Mac</string>
+    <string name="scan_not_ours">That is not a Sparepane pairing code. Point the camera at the code shown by the Mac.</string>
+    <string name="scan_camera_unavailable">The camera is not available.\nPair over USB with the Mac app, or try again.</string>
+    <string name="scan_cancel">Cancel</string>
 </resources>
