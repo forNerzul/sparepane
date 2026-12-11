@@ -15,9 +15,8 @@ final class VirtualDisplay {
         desc.name = "Sparepane"
         desc.maxPixelsWide = UInt32(plan.pixelWidth)
         desc.maxPixelsHigh = UInt32(plan.pixelHeight)
-        // Physical size: ~10.1" tablet (217.5 mm wide) at 1:1; HiDPI panels are denser, so keep the same ~127 dpi per logical point.
-        let mmWide = Double(plan.logicalWidth) / 1280 * 217.5
-        desc.sizeInMillimeters = CGSize(width: mmWide, height: mmWide * Double(plan.logicalHeight) / Double(plan.logicalWidth))
+        // Physical size: the tablet's real size from the hello, or the plan's estimate (S1).
+        desc.sizeInMillimeters = CGSize(width: plan.widthMM, height: plan.heightMM)
         desc.vendorID = 0x7464   // "td"
         desc.productID = 0x0001
         desc.serialNum = 0x0001

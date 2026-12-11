@@ -24,9 +24,13 @@ final class StreamPipeline {
     private var generation = 0
     private var stopped = false
     private(set) var plan: DisplayPlan?
+    private var lastPanel: ClientPanel?
+    private var hidpiMode: HiDPIMode
     var displayID: CGDirectDisplayID? { display?.displayID }
 
-    init(server: Server, stats: Stats, source: Source) { self.server = server; self.stats = stats; self.source = source }
+    init(server: Server, stats: Stats, source: Source, hidpiMode: HiDPIMode = .auto) {
+        self.server = server; self.stats = stats; self.source = source; self.hidpiMode = hidpiMode
+    }
 
     private var encoder: Encoder? { lock.lock(); defer { lock.unlock() }; return _encoder }
     private var injector: InputInjector? { lock.lock(); defer { lock.unlock() }; return _injector }
@@ -36,26 +40,44 @@ final class StreamPipeline {
     func install() {
         server.onKeyframeRequest = { [weak self] in self?.encoder?.requestKeyframe() }
         server.onTouch = { [weak self] in self?.injector?.handle($0) }
-        server.onClientPanel = { [weak self] w, h in
+        server.onClientPanel = { [weak self] panel in
             guard let self else { return nil }
             var result: (UInt16, UInt16)?
             let done = DispatchSemaphore(value: 0)
-            self.queue.async { result = self.reconfigure(panelWidth: Int(w), panelHeight: Int(h)); done.signal() }
+            self.queue.async { result = self.reconfigure(panel: panel); done.signal() }
             guard done.wait(timeout: .now() + 20) == .success else { print("[display] reconfiguration timed out"); return nil }
             return result
         }
     }
 
     /// Pipeline queue: the stream size for this client's panel, nil if the display could not be built.
-    private func reconfigure(panelWidth: Int, panelHeight: Int) -> (UInt16, UInt16)? {
+    private func reconfigure(panel: ClientPanel) -> (UInt16, UInt16)? {
         guard !stopped else { return nil }
-        let p = DisplayPlanner.plan(panelWidth: panelWidth, panelHeight: panelHeight)
+        lastPanel = panel
+        let p = DisplayPlanner.plan(panel: panel, mode: hidpiMode)
         do { try build(plan: p) } catch {
-            print("[display] cannot configure for panel \(panelWidth)x\(panelHeight): \(error.localizedDescription)")
+            print("[display] cannot configure for panel \(panel.width)x\(panel.height): \(error.localizedDescription)")
             if self.plan == nil { server.dropCurrent() }   // the old pipeline is gone: do not leave its client frozen
             return nil
         }
         return (UInt16(p.streamWidth), UInt16(p.streamHeight))
+    }
+
+    /// Changes the HiDPI mode (any thread; runs on the pipeline queue). When a client is connected and the plan for its panel changes,
+    /// the client is dropped; its reconnect rebuilds the pipeline and receives the new host hello size. Without a client the next
+    /// connection simply uses the new mode.
+    func setHiDPIMode(_ mode: HiDPIMode) {
+        queue.async { [self] in
+            guard !stopped, mode != hidpiMode else { return }
+            hidpiMode = mode
+            guard server.hasClient, let panel = lastPanel else { return }
+            let p = DisplayPlanner.plan(panel: panel, mode: mode)
+            guard p != plan else { return }
+            // Drop only: the reconnect goes through Server.panelLock -> reconfigure, which rebuilds for the new mode. Rebuilding here would
+            // swap the encoder under the connected client (frames of the new size before its hello) outside that lock.
+            print("[display] HiDPI \(mode.rawValue): reconnecting the client to apply it")
+            server.dropCurrent()
+        }
     }
 
     /// Builds (or rebuilds) display, encoder, capture, injector and pointer tracker for `plan`.

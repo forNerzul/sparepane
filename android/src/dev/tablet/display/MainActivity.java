@@ -93,7 +93,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         int[] size = PanelGeometry.panelSize(panel.width(), panel.height());
         int panelW = size[0], panelH = size[1];
 
-        client = new StreamClient(panelW, panelH, new PairingStore(getFilesDir()), this);
+        // Physical size (landscape, tenths of a mm) from the display's real dpi; {0, 0} when unknown or implausible.
+        int[] mm10 = {0, 0};
+        android.view.Display display = getDisplay();
+        if (display != null) {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            display.getRealMetrics(dm);
+            mm10 = PanelGeometry.physicalMM10(dm.widthPixels, dm.heightPixels, dm.xdpi, dm.ydpi);
+            android.util.Log.i("MainActivity", "panel " + panelW + "x" + panelH + ", dpi " + dm.xdpi + "x" + dm.ydpi
+                    + ", physical " + mm10[0] / 10.0 + "x" + mm10[1] / 10.0 + " mm");
+        }
+
+        client = new StreamClient(panelW, panelH, mm10[0], mm10[1], new PairingStore(getFilesDir()), this);
         discovery = new WifiDiscovery(this);
         client.setDiscovery(discovery);
         takePairing();

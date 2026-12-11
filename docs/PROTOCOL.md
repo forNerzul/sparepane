@@ -1,6 +1,6 @@
 # Sparepane wire protocol
 
-Protocol **v4** (the secure channel, spec S5 of `odd/tasks/wifi-menubar.md`) carries the **v3 packets** (video, cursor, touch,
+Protocol **v5** (the secure channel introduced in v4; v5 adds the panel's physical size to the client hello; the secure channel, spec S5 of `odd/tasks/wifi-menubar.md`) carries the **v3 packets** (video, cursor, touch,
 keyframe request: `docs/DEVELOPMENT.md` S5/S10) unchanged as the plaintext of encrypted records. The same bytes travel over USB
 (`adb reverse` to `127.0.0.1:7070`) and over Wi-Fi (see Transports). All integers are big-endian. Test vectors: `docs/protocol-v4-vectors.json`
 (replayed by the tablet; independently re-derived by `mac/tests/verify_vectors.py`).
@@ -20,11 +20,16 @@ HMAC-SHA256, AES-256-GCM, SHA-256.
 
 ## Handshake
 
-1. **C→H hello (141 bytes):** `"SPNE"`, u16 version = 4, u16 width, u16 height (tablet panel pixels), u8 mode
-   (0 = paired, 1 = pairing), 65 B `ce`, 65 B `cs`.
-2. **H→C hello (71 bytes):** `"SPNE"`, u16 version = 4, 65 B `he`. It is sent only after the client hello parsed (magic, version,
+1. **C→H hello (145 bytes):** `"SPNE"`, u16 version = 5, u16 width, u16 height (tablet panel pixels), u8 mode
+   (0 = paired, 1 = pairing), 65 B `ce`, 65 B `cs` (bytes 76..140), u16 `widthMM10`, u16 `heightMM10` (bytes 141..144): the panel's
+   physical size in tenths of a millimetre, landscape (width = the long side), from the tablet's real xdpi/ydpi; 0 = unknown. The
+   host uses a size only if both values are within 100..20000 (10 mm to 2 m) and otherwise ignores both. A v4 hello (141 bytes, version 4) is
+   rejected like any other unsupported version, and a v4 host's hello (version 4) is rejected by a v5 tablet: Mac and tablet must be updated together.
+   The HKDF info string stays `"sparepane v4"` (and the code namespaces `V4`): the whole hello, version and physical size included, is in
+   the transcript, so the version is already authenticated and the key schedule did not change.
+2. **H→C hello (71 bytes):** `"SPNE"`, u16 version = 5, 65 B `he`. It is sent only after the client hello parsed (magic, version,
    mode 0/1, both points valid); this is all an unauthenticated peer can ever receive.
-3. `th = SHA-256(client hello ‖ host hello)` (all 212 bytes, in order).
+3. `th = SHA-256(client hello ‖ host hello)` (all 216 bytes, in order).
 4. `ikm = ECDH(ce,he) ‖ ECDH(cs,he) ‖ ECDH(ce,hs)` (each the 32-byte X coordinate), followed by the 32-byte pairing secret in mode 1.
    The client uses `ce, cs` private and the pinned `hs` public; the host uses `he, hs` private.
 5. `okm = HKDF-SHA256(salt = th, ikm, info = "sparepane v4", L = 128)` = `k_c2h (32) ‖ k_h2c (32) ‖ kc_c (32) ‖ kc_h (32)`.
@@ -66,6 +71,13 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
   `DisplayPlanner`): sides are rounded down to even. A panel whose long side is at most 1920 gets a 1:1 display (logical = panel =
   stream; the 1280x800 tablet is unchanged). A denser panel gets a HiDPI display (logical = panel / 2, framebuffer = panel) and the
   stream is that framebuffer scaled to a long side of 1920 with the same aspect (2640x1080 -> logical 1320x540, stream 1920x786).
+  The HiDPI setting (`HiDPIMode`: menu bar HiDPI Auto/On/Off, `TD_HIDPI=auto|on|off`) changes the rule: **auto** is the one above; **off**
+  is always 1:1 (logical = panel); **on** is HiDPI at 127 points per inch: logical width = even(round(width_mm / 25.4 * 127)) clamped
+  to 640..panel width, logical height by the panel aspect, framebuffer = 2x logical, stream = the panel capped to a long side of 1920
+  (1280x800, 172x108 mm -> logical 860x538, framebuffer 1720x1076, stream 1280x800). The virtual display's physical size is the
+  hello's real size (v5) or, when absent or implausible, the estimate 217.5 mm per 1280 logical points of the auto layout (height by
+  aspect). Changing the mode while a client is connected rebuilds the display and drops the client; it reconnects and gets the new
+  host hello size.
   The same plan keeps the existing display; a different one (tablet -> phone) rebuilds it, one client at a time. The pointer packets
   and the cursor image are in stream pixels too (the cursor image is scaled by stream pixels per display point).
 - Limits: the host accepts client records of 17 to 1024 bytes (ciphertext + tag) and sends records of at most 16 MiB including the tag (`length ≤ 16 777 216`); a client
@@ -74,7 +86,7 @@ ciphertext ‖ tag    AES-256-GCM, 16-byte tag, no associated data
 
 ## Transports (USB and Wi-Fi)
 
-Both carry the identical v4 handshake and records; only the TCP endpoint differs.
+Both carry the identical v5 handshake and records; only the TCP endpoint differs.
 
 **Mac listeners.** The USB listener is `127.0.0.1:7070` (reached through `adb reverse`) and always exists while the host runs. The
 **Wi-Fi listener** exists only while "Allow Wi-Fi connections" is on (menu bar toggle, persisted; the CLI host: `TD_WIFI=1`). It is one
@@ -201,6 +213,6 @@ secret is needed.
 
 ## Diagnostics (host binary)
 
-`TD_WIFI=1` (CLI host only: enable the Wi-Fi listener + Bonjour; the menu bar app uses its toggle, `TD_WIFI=0/1` overrides it there), `TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`, `TD_QR_PNG=<path>`: the pairing window's QR as a PNG, for decode tests), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
+`TD_HIDPI=auto|on|off` (HiDPI mode of the virtual display; the menu bar app persists it and the variable overrides it without saving; invalid: warning and auto), `TD_WIFI=1` (CLI host only: enable the Wi-Fi listener + Bonjour; the menu bar app uses its toggle, `TD_WIFI=0/1` overrides it there), `TD_PAIR=1` (+ `TD_PAIR_FILE=<path>`, `TD_QR_PNG=<path>`: the pairing window's QR as a PNG, for decode tests), `TD_KEYCHAIN_SERVICE=<name>`, `TD_IDENTITY_MEMORY=1` (ephemeral identity, for the probe),
 `TD_GEN_V4_VECTORS=1` (prints `docs/protocol-v4-vectors.json`), `TD_CRYPTO_HELPER=1` (line-protocol crypto helper used by
 `mac/tests/server_probe.py`, which has no P-256/AES-GCM library available), `TD_SELFTEST=1`.

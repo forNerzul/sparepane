@@ -96,8 +96,8 @@ def main(path):
     for n in ("ce", "cs", "he", "hs"): chk(f"{n} public key from private", pub(k[n + "_priv"]).hex(), k[n + "_pub"].hex())
     for c in v["cases"]:
         nm = c["name"]
-        ch = b"SPNE" + struct.pack(">HHHB", 4, v["width"], v["height"], c["mode"]) + k["ce_pub"] + k["cs_pub"]
-        hh = b"SPNE" + struct.pack(">H", 4) + k["he_pub"]
+        ch = b"SPNE" + struct.pack(">HHHB", v["version"], v["width"], v["height"], c["mode"]) + k["ce_pub"] + k["cs_pub"] + struct.pack(">HH", v["width_mm10"], v["height_mm10"])
+        hh = b"SPNE" + struct.pack(">H", v["version"]) + k["he_pub"]
         chk(nm + ": client hello", c["client_hello"], ch.hex()); chk(nm + ": host hello", c["host_hello"], hh.hex())
         th = hashlib.sha256(ch + hh).digest(); chk(nm + ": th", c["th"], th.hex())
         e = [ecdh(k["ce_priv"], k["he_pub"]), ecdh(k["cs_priv"], k["he_pub"]), ecdh(k["ce_priv"], k["hs_pub"])]

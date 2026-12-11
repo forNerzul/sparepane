@@ -1,13 +1,13 @@
 import Foundation
 import CryptoKit
 
-/// Protocol v4 secure channel (S5). All integers big-endian. Only CryptoKit primitives; nothing custom.
+/// Protocol v5 secure channel (S5; v5 adds the panel's physical size to the client hello; the key schedule is still "v4"). All integers big-endian. Only CryptoKit primitives; nothing custom.
 /// Wire format and trust model: docs/PROTOCOL.md. Shared test vectors: docs/protocol-v4-vectors.json.
 enum V4 {
     static let magic: [UInt8] = Array("SPNE".utf8)
-    static let version: UInt16 = 4
+    static let version: UInt16 = 5
     static let pointSize = 65                       // uncompressed P-256 point (0x04 ‖ X ‖ Y)
-    static let clientHelloSize = 4 + 2 + 2 + 2 + 1 + 65 + 65   // 141
+    static let clientHelloSize = 4 + 2 + 2 + 2 + 1 + 65 + 65 + 2 + 2   // 145
     static let hostHelloSize = 4 + 2 + 65                      // 71
     static let confirmSize = 32
     static let tagSize = 16
@@ -24,10 +24,10 @@ enum V4 {
 
     // MARK: hellos
 
-    static func clientHello(width: UInt16, height: UInt16, mode: UInt8, ce: Data, cs: Data) -> Data {
+    static func clientHello(width: UInt16, height: UInt16, mode: UInt8, ce: Data, cs: Data, widthMM10: UInt16 = 0, heightMM10: UInt16 = 0) -> Data {
         var d = Data(magic)
         d.append(u16: version); d.append(u16: width); d.append(u16: height); d.append(mode)
-        d.append(ce); d.append(cs)
+        d.append(ce); d.append(cs); d.append(u16: widthMM10); d.append(u16: heightMM10)
         return d
     }
 
@@ -37,6 +37,7 @@ enum V4 {
 
     struct ClientHello {
         let width: UInt16, height: UInt16, mode: UInt8
+        let widthMM10: UInt16, heightMM10: UInt16   // physical panel size in tenths of a mm, landscape; 0 = unknown
         let ce: PublicKey, cs: PublicKey
         let csBytes: Data
     }
@@ -54,7 +55,7 @@ enum V4 {
         guard mode == modePaired || mode == modePairing else { return .failure(.badMode) }
         let ceB = Data(b[11..<76]), csB = Data(b[76..<141])
         guard let ce = try? PublicKey(x963Representation: ceB), let cs = try? PublicKey(x963Representation: csB) else { return .failure(.badKey) }
-        return .success(ClientHello(width: UInt16(b[6]) << 8 | UInt16(b[7]), height: UInt16(b[8]) << 8 | UInt16(b[9]), mode: mode, ce: ce, cs: cs, csBytes: csB))
+        return .success(ClientHello(width: UInt16(b[6]) << 8 | UInt16(b[7]), height: UInt16(b[8]) << 8 | UInt16(b[9]), mode: mode, widthMM10: UInt16(b[141]) << 8 | UInt16(b[142]), heightMM10: UInt16(b[143]) << 8 | UInt16(b[144]), ce: ce, cs: cs, csBytes: csB))
     }
 
     // MARK: key schedule
@@ -161,6 +162,7 @@ final class HostHandshake {
 
     struct Established {
         let width: UInt16, height: UInt16, mode: UInt8
+        let widthMM10: UInt16, heightMM10: UInt16
         let clientKey: Data
         fileprivate let hostConfirm: Data   // released only by commit(): never write it before the commit succeeded
         let send: V4.RecordCipher       // host -> client
@@ -192,7 +194,7 @@ final class HostHandshake {
         guard let h = hello else { return .failure(.internalError) }
         let given = Data(confirm)
         func establish(_ k: V4.Keys, _ secret: Data?) -> Established {
-            Established(width: h.width, height: h.height, mode: h.mode, clientKey: h.csBytes,
+            Established(width: h.width, height: h.height, mode: h.mode, widthMM10: h.widthMM10, heightMM10: h.heightMM10, clientKey: h.csBytes,
                         hostConfirm: V4.confirm(key: k.kcH, th: th),
                         send: V4.RecordCipher(key: k.h2c, direction: V4.h2cDirection),
                         recv: V4.RecordCipher(key: k.c2h, direction: V4.c2hDirection), pairingSecret: secret)

@@ -47,6 +47,7 @@ on its own.
 | Start / Stop | Creates or removes the extra display and the connection |
 | Pair a screen… | Shows a single-use QR, valid for 5 minutes |
 | Allow Wi-Fi connections | Listens on your local network (private addresses only) and advertises itself with Bonjour |
+| HiDPI → Auto / On / Off | **Auto** (default): 1:1, and HiDPI only for panels wider than 1920 px. **Off**: always 1:1. **On**: HiDPI with the point size of a MacBook (about 127 points per inch, from the device's real physical size): a 1280×800 tablet of 172×108 mm becomes a 860×538 point display rendered at 1720×1076 and scaled to the panel. Remembered across launches; changing it while a device is connected reconnects it (a one or two second flicker, windows are rearranged) |
 | Paired screens | Lists paired devices; remove one to revoke it |
 | Devices | Per Android device seen on USB: **Use**, **Ignore** or **Forget** |
 | Open at login | Starts Sparepane when you log in |
@@ -59,11 +60,11 @@ device is waiting for your answer; until you answer, the app only reads its mode
 
 | Step | Where | What |
 |---|---|---|
-| Virtual display | Mac | `CGVirtualDisplay` (private CoreGraphics API) creates the extra monitor, sized from the device's panel (1:1 up to 1920 px, HiDPI above) |
+| Virtual display | Mac | `CGVirtualDisplay` (private CoreGraphics API) creates the extra monitor, sized from the device's panel and, since protocol v5, its real physical size in millimetres (1:1 up to 1920 px, HiDPI above; or per the HiDPI menu setting). Older apps and hosts do not connect to each other: reinstall the app on the device |
 | Capture | Mac | ScreenCaptureKit, that display only, 60 fps max, without the pointer; visually unchanged frames are skipped |
 | Encode | Mac | VideoToolbox hardware H.264, real time, no B-frames, keyframe on request; a few repeat frames flush the device decoder on static screens |
 | Transport | USB / Wi-Fi | TCP over `adb reverse` on `127.0.0.1:7070`, or on the Mac's private LAN address; USB is preferred |
-| Security | both | Protocol v4: P-256 identities, ephemeral ECDH, HKDF-SHA256, AES-256-GCM records ([details](docs/PROTOCOL.md)) |
+| Security | both | Protocol v5 (the tablet app and the Mac must both be updated: the `.app` bundles the APK; a v4 tablet and a v5 Mac do not connect): P-256 identities, ephemeral ECDH, HKDF-SHA256, AES-256-GCM records ([details](docs/PROTOCOL.md)) |
 | Decode | Device | `MediaCodec` hardware H.264 straight to a `SurfaceView`, newest frame only |
 | Pointer | Mac → device | Position (240 Hz poll, sent when it changes) and the real cursor image, drawn in an overlay |
 | Touch | Device → Mac | Touch events become mouse events through Accessibility |
@@ -109,7 +110,7 @@ android/test.sh                                                               # 
 
 The live probes in `mac/tests/` (`server_probe.py`, `pair_race_probe.py`, `lan_probe.py`) exercise the handshake,
 pairing races and the LAN listener. Host-only diagnostics: `TD_PORT`, `TD_NO_CAPTURE=1`, `TD_SYNTHETIC=1`
-(test pattern), `TD_WIFI`, `TD_CAPTURE_DEBUG=1`. The device logs to `adb logcat -s TabletDisplay`.
+(test pattern), `TD_WIFI`, `TD_HIDPI=auto|on|off` (HiDPI mode, overrides the menu setting without saving it; an invalid value means auto), `TD_CAPTURE_DEBUG=1`. The device logs to `adb logcat -s TabletDisplay`.
 
 ## Layout
 
@@ -118,7 +119,7 @@ pairing races and the LAN listener. Host-only diagnostics: `TD_PORT`, `TD_NO_CAP
 | `mac/` | SwiftPM host and menu bar app (`build-app.sh` builds `Sparepane.app`) |
 | `android/` | Device app, built without Gradle (`build.sh`, `test.sh`, `make-release-key.sh`) |
 | `design/icons/` | Icon sources and generated assets (`build.sh` regenerates them) |
-| `docs/PROTOCOL.md` | Protocol v4, pairing and trust model |
+| `docs/PROTOCOL.md` | Protocol v5, pairing and trust model |
 | `docs/DEVELOPMENT.md` | Record of the first version: specs, decisions and measurements |
 | `odd/tasks/` | Feature specifications and logs for later work |
 | `run.sh` | Command-line host over USB, for diagnostics |

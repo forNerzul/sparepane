@@ -66,7 +66,7 @@ public class StreamClient {
         PreHelloEof(String m) { super(m); }
     }
 
-    private final int panelW, panelH;
+    private final int panelW, panelH, panelWidthMM10, panelHeightMM10;
     private final Listener listener;
     private final PairingStore store;
     private final ClientState state;
@@ -83,9 +83,11 @@ public class StreamClient {
     private PairingUri sessionUri;              // the URI the current session was started with (guarded by lock)
     private long lastDiscoveryRefreshMs;
 
-    public StreamClient(int panelW, int panelH, PairingStore store, Listener listener) {
+    public StreamClient(int panelW, int panelH, int panelWidthMM10, int panelHeightMM10, PairingStore store, Listener listener) {
         this.panelW = panelW;
         this.panelH = panelH;
+        this.panelWidthMM10 = panelWidthMM10;
+        this.panelHeightMM10 = panelHeightMM10;
         this.store = store;
         this.listener = listener;
         this.state = new ClientState(() -> nowMs(), store.pinned());
@@ -286,7 +288,7 @@ public class StreamClient {
                 boolean wasPaired = state.isPaired();
                 V4.Key identity = state.identity(store);   // may regenerate the identity and drop the pin: keeps the paired name in step
                 if (wasPaired != state.isPaired()) listener.onStatusChanged();
-                hs = new V4.Handshake(panelW, panelH, mode, V4.generateKey(), identity, hostKey,
+                hs = new V4.Handshake(panelW, panelH, panelWidthMM10, panelHeightMM10, mode, V4.generateKey(), identity, hostKey,
                         uri == null ? null : uri.secret());
             } catch (GeneralSecurityException e) {
                 throw new IOException("handshake setup failed: " + e.getMessage());

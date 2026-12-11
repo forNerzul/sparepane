@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Plain-JVM self-test of the tablet's protocol v4 logic (no device, no Gradle): compiles the Android-independent classes
+# Plain-JVM self-test of the tablet's protocol v5 logic (no device, no Gradle): compiles the Android-independent classes
 # and replays docs/protocol-v4-vectors.json plus the URI/store/record checks with the Mac's `java`.
 # Usage: ./test.sh
 set -euo pipefail
